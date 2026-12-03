@@ -1,0 +1,155 @@
+"""Shared domain operations: audit, traffic recording, agent config, maintenance."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from datetime import datetime, timedelta
+
+from fastapi import Request
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, selectinload
+
+from ..config import settings
+from ..models import AuditLog, Endpoint, Server, TrafficSample, User, utcnow
+from .quota import add_usage, apply_reset, is_active, needs_reset
+
+log = logging.getLogger("nodehub")
+
+SENSITIVE_KEYS = {"password", "secret", "token", "uuid", "admin_password", "static_secret", "obfs_password"}
+
+
+def scrub(d):  # noqa: ANN001
+    if isinstance(d, dict):
+        return {k: ("***" if k in SENSITIVE_KEYS else scrub(v)) for k, v in d.items()}
+    if isinstance(d, list):
+        return [scrub(x) for x in d]
+    return d
+
+
+def audit(db: Session, request: Request | None, action: str, target: str = "", detail: dict | None = None,
+          actor: str | None = None) -> None:
+    p = getattr(request.state, "principal", None) if request is not None else None
+    from ..security import client_ip
+
+    db.add(AuditLog(actor=actor or (p.actor if p else "system"), action=action, target=target,
+                    detail=scrub(detail or {}), ip=client_ip(request) if request is not None else ""))
+
+
+def hour_bucket(ts: datetime) -> datetime:
+    return ts.replace(minute=0, second=0, microsecond=0)
+
+
+def add_sample(db: Session, bucket: datetime, server_id: int, user_id: int, up: int, down: int) -> None:
+    if up <= 0 and down <= 0:
+        return
+    s = db.scalar(select(TrafficSample).where(TrafficSample.bucket == bucket, TrafficSample.server_id == server_id,
+                                              TrafficSample.user_id == user_id))
+    if s is None:
+        db.add(TrafficSample(bucket=bucket, server_id=server_id, user_id=user_id, up=up, down=down))
+        db.flush()
+    else:
+        s.up += up
+        s.down += down
+
+
+def server_online(srv: Server, now: datetime | None = None) -> bool:
+    if srv.kind != "agent" or not srv.last_seen:
+        return False
+    return ((now or utcnow()) - srv.last_seen).total_seconds() < settings.node_offline_seconds
+
+
+# ------------------------------------------------------------------ agent config
+def users_for_endpoint(db: Session, ep: Endpoint, now: datetime) -> list[User]:
+    seen: dict[int, User] = {}
+    for g in ep.groups:
+        for u in g.users:
+            if u.id not in seen and is_active(u, now):
+                seen[u.id] = u
+    return sorted(seen.values(), key=lambda u: u.id)
+
+
+def build_agent_config(db: Session, srv: Server) -> dict:
+    now = utcnow()
+    srv = db.scalar(select(Server).where(Server.id == srv.id).options(
+        selectinload(Server.endpoints).selectinload(Endpoint.groups)))
+    inbounds, hy2_users = [], {}
+    for ep in srv.endpoints:
+        if not ep.managed:
+            continue
+        users = users_for_endpoint(db, ep, now) if ep.enabled else []
+        if ep.protocol == "hysteria2":
+            for u in users:
+                hy2_users[u.password] = u.email
+            continue
+        clients = []
+        for u in users:
+            c: dict = {"email": u.email}
+            if ep.protocol in ("vless", "vmess"):
+                c["id"] = u.uuid
+                if ep.protocol == "vless" and ep.flow:
+                    c["flow"] = ep.flow
+            else:
+                c["password"] = u.password
+            clients.append(c)
+        if ep.xray_tag:
+            inbounds.append({"tag": ep.xray_tag, "protocol": ep.protocol, "clients": clients})
+    body = {"xray": {"inbounds": inbounds}, "hysteria2": {"users": hy2_users}}
+    rev = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+    return {"revision": rev, "report_interval": 60, **body}
+
+
+def ingest_report(db: Session, srv: Server, payload: dict) -> list[str]:
+    """Apply an agent report. Returns emails to kick (users that crossed their quota in this report)."""
+    now = utcnow()
+    bucket = hour_bucket(now)
+    kick: list[str] = []
+    users_traffic: dict = payload.get("users") or {}
+    ids = [int(e[1:]) for e in users_traffic if isinstance(e, str) and e.startswith("u") and e[1:].isdigit()]
+    users = {u.id: u for u in db.scalars(select(User).where(User.id.in_(ids)))} if ids else {}
+    for email, t in users_traffic.items():
+        if not (isinstance(email, str) and email.startswith("u") and email[1:].isdigit()):
+            continue
+        u = users.get(int(email[1:]))
+        if not u:
+            continue
+        up, down = int(t.get("up", 0)), int(t.get("down", 0))
+        if add_usage(u, up, down, now):
+            kick.append(email)
+        add_sample(db, bucket, srv.id, u.id, up, down)
+    # node totals: prefer explicit totals, fall back to user sum
+    tot = payload.get("total") or {}
+    n_up = int(tot.get("up", 0)) if tot else sum(int(t.get("up", 0)) for t in users_traffic.values())
+    n_down = int(tot.get("down", 0)) if tot else sum(int(t.get("down", 0)) for t in users_traffic.values())
+    srv.total_up += max(n_up, 0)
+    srv.total_down += max(n_down, 0)
+    add_sample(db, bucket, srv.id, 0, max(n_up, 0), max(n_down, 0))
+    srv.last_seen = now
+    for k in ("agent_version", "xray_version", "hy2_version"):
+        if payload.get(k):
+            setattr(srv, k, str(payload[k])[:32])
+    if isinstance(payload.get("system"), dict):
+        srv.system_info = {k: v for k, v in payload["system"].items() if k in
+                           ("uptime", "load", "os", "arch", "hostname", "xray_running", "hy2_running", "online")}
+    # anyone still online but no longer allowed (expired/disabled) also gets kicked
+    for email in payload.get("online") or []:
+        if isinstance(email, str) and email.startswith("u") and email[1:].isdigit():
+            u = users.get(int(email[1:])) or db.get(User, int(email[1:]))
+            if u is None or not is_active(u, now):
+                if email not in kick:
+                    kick.append(email)
+    return kick
+
+
+# ------------------------------------------------------------------ maintenance
+def run_maintenance(db: Session) -> dict:
+    now = utcnow()
+    resets = 0
+    for u in db.scalars(select(User).where(User.reset_strategy != "none")):
+        if needs_reset(u, now):
+            apply_reset(u, now)
+            resets += 1
+    cutoff = now - timedelta(days=settings.retention_days)
+    db.execute(delete(TrafficSample).where(TrafficSample.bucket < cutoff))
+    db.commit()
+    return {"resets": resets}

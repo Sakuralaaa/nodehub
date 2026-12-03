@@ -1,0 +1,12 @@
+data/
+data-dev/
+.env
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+agent/dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/

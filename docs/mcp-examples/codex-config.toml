@@ -1,0 +1,10 @@
+# ~/.codex/config.toml — Streamable HTTP (token read from the NODEHUB_TOKEN env var)
+[mcp_servers.nodehub]
+url = "https://panel.example.com/mcp"
+bearer_token_env_var = "NODEHUB_TOKEN"
+
+# Alternative: stdio bridge shipped with the CLI (pip install ./cli)
+# [mcp_servers.nodehub]
+# command = "nodehub"
+# args = ["mcp"]
+# env = { NODEHUB_URL = "https://panel.example.com", NODEHUB_TOKEN = "nhk_REPLACE_ME" }

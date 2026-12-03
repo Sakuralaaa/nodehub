@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nodehub": {
+      "url": "https://panel.example.com/mcp",
+      "headers": { "Authorization": "Bearer nhk_REPLACE_ME" }
+    }
+  }
+}

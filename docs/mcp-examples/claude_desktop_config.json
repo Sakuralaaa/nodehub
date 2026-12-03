@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "nodehub": {
+      "command": "nodehub",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "NODEHUB_URL": "https://panel.example.com",
+        "NODEHUB_TOKEN": "nhk_REPLACE_ME"
+      }
+    },
+    "nodehub-via-mcp-remote": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://panel.example.com/mcp",
+        "--header",
+        "Authorization:${AUTH_HEADER}"
+      ],
+      "env": {
+        "AUTH_HEADER": "Bearer nhk_REPLACE_ME"
+      }
+    }
+  }
+}

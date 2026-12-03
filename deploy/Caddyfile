@@ -1,0 +1,20 @@
+# Automatic HTTPS (Let's Encrypt) in front of NodeHub.
+# The domain comes from NODEHUB_DOMAIN in .env. Point its DNS A/AAAA record at this host first.
+{$NODEHUB_DOMAIN} {
+	encode zstd gzip
+
+	# Optional: only allow the admin UI/API from some networks (subscriptions /sub and /s stay public)
+	# @admin not path /sub/* /s/* /api/public/* /agent/* /api/agent/* /assets/* /favicon.svg /theme-init.js
+	# @blocked {
+	# 	not remote_ip 1.2.3.4/32
+	# }
+	# handle @admin {
+	# 	respond @blocked 403
+	# }
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	reverse_proxy nodehub:8000
+}

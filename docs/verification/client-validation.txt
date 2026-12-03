@@ -1,0 +1,11 @@
+krah             mihomo:ok    sing-box:ok
+mom              mihomo:ok    sing-box:ok
+dad              mihomo:ok    sing-box:ok
+zhang.wei        mihomo:ok    sing-box:ok
+li.na            mihomo:ok    sing-box:ok
+chen.lab         mihomo:ok    sing-box:ok
+wang.xiaoming    mihomo:ok    sing-box:ok
+alice            mihomo:ok    sing-box:ok
+bob              mihomo:ok    sing-box:ok
+guest-01         mihomo:ok    sing-box:ok
+intern           mihomo:ok    sing-box:ok

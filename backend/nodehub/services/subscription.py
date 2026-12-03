@@ -1,0 +1,412 @@
+"""Subscription generation: Clash/Mihomo YAML, base64 v2ray links, sing-box JSON."""
+from __future__ import annotations
+
+import base64
+import json
+from collections import OrderedDict
+
+import yaml
+
+from .links import render_link
+from .regions import flag, region_name
+
+PROTO_LABEL = {"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan", "hysteria2": "Hy2", "ss": "SS"}
+
+TEST_URL = "https://www.gstatic.com/generate_204"
+
+
+# ---------------------------------------------------------------- model -> spec
+def endpoint_label(ep) -> str:  # noqa: ANN001
+    if ep.name:
+        return ep.name
+    p = PROTO_LABEL.get(ep.protocol, ep.protocol)
+    if ep.protocol == "hysteria2":
+        return p
+    if ep.security == "reality":
+        return f"{p} Reality"
+    if ep.transport == "ws":
+        return f"{p} WS"
+    if ep.transport == "grpc":
+        return f"{p} gRPC"
+    return f"{p} TLS" if ep.security == "tls" else p
+
+
+def endpoint_spec(ep, user=None) -> dict:  # noqa: ANN001
+    """Build a node spec for an endpoint, with the given user's credentials when the endpoint is managed."""
+    srv = ep.server
+    name = f"{flag(srv.region)} {srv.name} · {endpoint_label(ep)}".strip()
+    if srv.kind == "static" and ep.name:
+        name = ep.name
+    spec: dict = {
+        "name": name,
+        "type": ep.protocol,
+        "server": ep.host or srv.address,
+        "port": ep.port,
+        "_region": srv.region or "",
+        "_endpoint_id": ep.id,
+    }
+    if ep.managed and user is not None:
+        uid, pwd = user.uuid, user.password
+    else:
+        uid = pwd = ep.static_secret
+    if ep.protocol in ("vless", "vmess"):
+        spec["uuid"] = uid
+    else:
+        spec["password"] = pwd
+    if ep.protocol == "ss":
+        spec["cipher"] = ep.ss_method or "2022-blake3-aes-128-gcm"
+        return spec
+    if ep.protocol == "hysteria2":
+        spec.update(security="tls", sni=ep.sni, insecure=ep.allow_insecure, obfs=ep.obfs,
+                    obfs_password=ep.obfs_password, ports=ep.hop_ports,
+                    up_mbps=ep.up_mbps, down_mbps=ep.down_mbps)
+        return spec
+    spec.update(network=ep.transport or "tcp", security=ep.security or "none", sni=ep.sni,
+                fp=ep.fingerprint, insecure=ep.allow_insecure,
+                alpn=[a for a in (ep.alpn or "").split(",") if a])
+    if ep.protocol == "vless" and ep.flow:
+        spec["flow"] = ep.flow
+    if ep.protocol == "vmess":
+        spec["cipher"] = "auto"
+    if ep.transport in ("ws", "httpupgrade", "xhttp"):
+        spec.update(path=ep.path or "/", host=ep.ws_host or ep.sni)
+    if ep.transport == "grpc":
+        spec["service_name"] = ep.service_name
+    if ep.security == "reality":
+        spec.update(pbk=ep.reality_pbk, sid=ep.reality_sid, spx=ep.reality_spx)
+    return spec
+
+
+def user_endpoints(user) -> list:  # noqa: ANN001
+    seen, out = set(), []
+    for g in user.groups:
+        for ep in g.endpoints:
+            if ep.id in seen or not ep.enabled or not ep.server.enabled:
+                continue
+            seen.add(ep.id)
+            out.append(ep)
+    out.sort(key=lambda e: (e.server.sort_order, e.server.id, e.sort_order, e.id))
+    return out
+
+
+def user_specs(user) -> list[dict]:  # noqa: ANN001
+    specs = [endpoint_spec(ep, user) for ep in user_endpoints(user)]
+    return dedupe_names(specs)
+
+
+def dedupe_names(specs: list[dict]) -> list[dict]:
+    counts: dict[str, int] = {}
+    for s in specs:
+        n = s["name"]
+        if n in counts:
+            counts[n] += 1
+            s["name"] = f"{n} {counts[n]}"
+        else:
+            counts[n] = 1
+    return specs
+
+
+# ---------------------------------------------------------------- base64
+def render_v2ray(specs: list[dict]) -> str:
+    return base64.b64encode("\n".join(render_link(s) for s in specs).encode()).decode()
+
+
+# ---------------------------------------------------------------- clash / mihomo
+def spec_to_clash(s: dict) -> dict:
+    t = s["type"]
+    p: dict = OrderedDict(name=s["name"], type=t, server=s["server"], port=int(s["port"]))
+    if t == "ss":
+        p.update(cipher=s["cipher"], password=s["password"], udp=True)
+        return dict(p)
+    if t == "hysteria2":
+        p["password"] = s["password"]
+        if s.get("ports"):
+            p["ports"] = s["ports"]
+        if s.get("sni"):
+            p["sni"] = s["sni"]
+        p["skip-cert-verify"] = bool(s.get("insecure"))
+        if s.get("obfs"):
+            p["obfs"] = s["obfs"]
+            p["obfs-password"] = s.get("obfs_password", "")
+        if s.get("up_mbps"):
+            p["up"] = f"{s['up_mbps']} Mbps"
+        if s.get("down_mbps"):
+            p["down"] = f"{s['down_mbps']} Mbps"
+        p["alpn"] = ["h3"]
+        return dict(p)
+    if t in ("vless", "vmess"):
+        p["uuid"] = s["uuid"]
+    if t == "vmess":
+        p.update(alterId=0, cipher=s.get("cipher", "auto"))
+    if t == "trojan":
+        p["password"] = s["password"]
+    p["udp"] = True
+    net = s.get("network", "tcp")
+    if net == "httpupgrade":  # mihomo: ws with v2ray-http-upgrade
+        p["network"] = "ws"
+    else:
+        p["network"] = net
+    sec = s.get("security", "none")
+    if t != "trojan":
+        p["tls"] = sec in ("tls", "reality")
+    if sec in ("tls", "reality"):
+        if s.get("sni"):
+            p["sni" if t == "trojan" else "servername"] = s["sni"]
+        if s.get("alpn"):
+            p["alpn"] = s["alpn"]
+        p["client-fingerprint"] = s.get("fp") or "chrome"
+        p["skip-cert-verify"] = bool(s.get("insecure"))
+    if t == "vless" and s.get("flow"):
+        p["flow"] = s["flow"]
+    if sec == "reality":
+        ro = {"public-key": s.get("pbk", "")}
+        if s.get("sid"):
+            ro["short-id"] = s["sid"]
+        p["reality-opts"] = ro
+    if net in ("ws", "httpupgrade"):
+        wo: dict = {"path": s.get("path") or "/"}
+        if s.get("host"):
+            wo["headers"] = {"Host": s["host"]}
+        if net == "httpupgrade":
+            wo["v2ray-http-upgrade"] = True
+        p["ws-opts"] = wo
+    if net == "grpc":
+        p["grpc-opts"] = {"grpc-service-name": s.get("service_name", "")}
+    if net == "xhttp":
+        p["xhttp-opts"] = {"path": s.get("path") or "/", **({"host": s["host"]} if s.get("host") else {})}
+    return dict(p)
+
+
+G_SELECT = "🚀 节点选择"
+G_AUTO = "♻️ 自动选择"
+G_AI = "🤖 AI 服务"
+G_STREAM = "📺 流媒体"
+G_TG = "📲 Telegram"
+G_MS = "Ⓜ️ 微软服务"
+G_APPLE = "🍎 苹果服务"
+G_DIRECT = "🎯 全球直连"
+G_FINAL = "🐟 漏网之鱼"
+
+CLASH_RULES = [
+    "GEOSITE,private,DIRECT",
+    "GEOIP,private,DIRECT,no-resolve",
+    "GEOSITE,category-ads-all,REJECT",
+    f"GEOSITE,openai,{G_AI}",
+    f"GEOSITE,anthropic,{G_AI}",
+    f"GEOSITE,google-gemini,{G_AI}",
+    f"DOMAIN-SUFFIX,perplexity.ai,{G_AI}",
+    f"GEOSITE,youtube,{G_STREAM}",
+    f"GEOSITE,netflix,{G_STREAM}",
+    f"GEOSITE,disney,{G_STREAM}",
+    f"GEOSITE,telegram,{G_TG}",
+    f"GEOIP,telegram,{G_TG},no-resolve",
+    f"GEOSITE,github,{G_SELECT}",
+    f"GEOSITE,google,{G_SELECT}",
+    f"GEOSITE,microsoft@cn,{G_DIRECT}",
+    f"GEOSITE,microsoft,{G_MS}",
+    f"GEOSITE,apple@cn,{G_DIRECT}",
+    f"GEOSITE,apple,{G_APPLE}",
+    f"GEOSITE,geolocation-!cn,{G_SELECT}",
+    f"GEOSITE,cn,{G_DIRECT}",
+    f"GEOIP,CN,{G_DIRECT}",
+    f"MATCH,{G_FINAL}",
+]
+
+
+def region_groups(specs: list[dict]) -> "OrderedDict[str, list[str]]":
+    groups: OrderedDict[str, list[str]] = OrderedDict()
+    for s in specs:
+        code = s.get("_region") or ""
+        label = f"{flag(code)} {region_name(code)}节点" if code else "🌐 其他节点"
+        groups.setdefault(label, []).append(s["name"])
+    return groups
+
+
+def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
+    proxies = [spec_to_clash(s) for s in specs]
+    names = [p["name"] for p in proxies] or ["DIRECT"]
+    regions = region_groups(specs)
+    region_names = list(regions.keys())
+
+    def url_test(name: str, members: list[str]) -> dict:
+        return {"name": name, "type": "url-test", "proxies": members, "url": TEST_URL,
+                "interval": 300, "tolerance": 50, "lazy": True}
+
+    groups: list[dict] = [
+        {"name": G_SELECT, "type": "select", "proxies": [G_AUTO, *region_names, *names, "DIRECT"]},
+        url_test(G_AUTO, names),
+    ]
+    # AI: prefer non-HK regions (OpenAI/Anthropic block HK)
+    ai_regions = [r for r in region_names if "香港" not in r]
+    ai_nodes = [s["name"] for s in specs if s.get("_region") not in ("HK", "CN")] or names
+    groups += [
+        {"name": G_AI, "type": "select", "proxies": [*ai_regions, *ai_nodes, G_SELECT]},
+        {"name": G_STREAM, "type": "select", "proxies": [G_SELECT, *region_names, *names]},
+        {"name": G_TG, "type": "select", "proxies": [G_SELECT, *region_names, *names]},
+        {"name": G_MS, "type": "select", "proxies": ["DIRECT", G_SELECT, *region_names]},
+        {"name": G_APPLE, "type": "select", "proxies": ["DIRECT", G_SELECT, *region_names]},
+        {"name": G_DIRECT, "type": "select", "proxies": ["DIRECT", G_SELECT]},
+        {"name": G_FINAL, "type": "select", "proxies": [G_SELECT, "DIRECT", *region_names]},
+    ]
+    groups += [url_test(r, members) for r, members in regions.items()]
+
+    doc = OrderedDict()
+    doc["mixed-port"] = 7890
+    doc["allow-lan"] = False
+    doc["mode"] = "rule"
+    doc["log-level"] = "info"
+    doc["ipv6"] = True
+    doc["unified-delay"] = True
+    doc["tcp-concurrent"] = True
+    doc["find-process-mode"] = "strict"
+    doc["external-controller"] = "127.0.0.1:9090"
+    doc["profile"] = {"store-selected": True, "store-fake-ip": True}
+    doc["geodata-mode"] = True
+    doc["geox-url"] = {
+        "geoip": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
+        "geosite": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+        "mmdb": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+    }
+    doc["sniffer"] = {"enable": True, "sniff": {"HTTP": {"ports": [80, "8080-8880"], "override-destination": True},
+                                                "TLS": {"ports": [443, 8443]}, "QUIC": {"ports": [443, 8443]}}}
+    doc["dns"] = {
+        "enable": True, "ipv6": True, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
+        "fake-ip-filter": ["*.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com",
+                           "+.stun.*.*", "+.ntp.org"],
+        "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+        "nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
+        "proxy-server-nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
+        "nameserver-policy": {"geosite:geolocation-!cn": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]},
+    }
+    doc["proxies"] = proxies
+    doc["proxy-groups"] = groups
+    doc["rules"] = CLASH_RULES
+
+    yaml.add_representer(OrderedDict, lambda d, data: d.represent_mapping("tag:yaml.org,2002:map", data.items()),
+                         Dumper=yaml.SafeDumper)
+    header = f"# {title} — generated by NodeHub. Do not edit; it is overwritten on update.\n"
+    return header + yaml.safe_dump(dict(doc), allow_unicode=True, sort_keys=False, width=4096)
+
+
+# ---------------------------------------------------------------- sing-box (1.11+ format)
+def spec_to_singbox(s: dict) -> dict:
+    t = s["type"]
+    o: dict = {"type": "shadowsocks" if t == "ss" else t, "tag": s["name"], "server": s["server"],
+               "server_port": int(s["port"])}
+    if t == "ss":
+        o.update(method=s["cipher"], password=s["password"])
+        return o
+    if t in ("vless", "vmess"):
+        o["uuid"] = s["uuid"]
+    if t == "vmess":
+        o.update(security="auto", alter_id=0)
+    if t in ("trojan", "hysteria2"):
+        o["password"] = s["password"]
+    if t == "vless" and s.get("flow"):
+        o["flow"] = s["flow"]
+    if t == "hysteria2":
+        tls = {"enabled": True, "alpn": ["h3"], "insecure": bool(s.get("insecure"))}
+        if s.get("sni"):
+            tls["server_name"] = s["sni"]
+        o["tls"] = tls
+        if s.get("obfs"):
+            o["obfs"] = {"type": s["obfs"], "password": s.get("obfs_password", "")}
+        if s.get("ports"):
+            o["server_ports"] = [p.replace("-", ":") for p in s["ports"].split(",")]
+        if s.get("up_mbps"):
+            o["up_mbps"] = s["up_mbps"]
+        if s.get("down_mbps"):
+            o["down_mbps"] = s["down_mbps"]
+        return o
+    sec = s.get("security", "none")
+    if sec in ("tls", "reality"):
+        tls = {"enabled": True, "insecure": bool(s.get("insecure")),
+               "utls": {"enabled": True, "fingerprint": s.get("fp") or "chrome"}}
+        if s.get("sni"):
+            tls["server_name"] = s["sni"]
+        if s.get("alpn"):
+            tls["alpn"] = s["alpn"]
+        if sec == "reality":
+            tls["reality"] = {"enabled": True, "public_key": s.get("pbk", ""), "short_id": s.get("sid", "")}
+        o["tls"] = tls
+    net = s.get("network", "tcp")
+    if net == "ws":
+        tr = {"type": "ws", "path": s.get("path") or "/"}
+        if s.get("host"):
+            tr["headers"] = {"Host": s["host"]}
+        o["transport"] = tr
+    elif net == "httpupgrade":
+        o["transport"] = {"type": "httpupgrade", "path": s.get("path") or "/", "host": s.get("host", "")}
+    elif net == "grpc":
+        o["transport"] = {"type": "grpc", "service_name": s.get("service_name", "")}
+    return o
+
+
+RULESET_BASE = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/geo"
+
+
+def render_singbox(specs: list[dict]) -> str:
+    outs = [spec_to_singbox(s) for s in specs]
+    names = [o["tag"] for o in outs]
+    regions = region_groups(specs)
+    rs = lambda tag, kind: {"type": "remote", "tag": tag, "format": "binary",  # noqa: E731
+                            "url": f"{RULESET_BASE}/{kind}/{tag.split('-', 1)[1]}.srs",
+                            "download_detour": G_SELECT}
+    region_outbounds = [{"type": "urltest", "tag": r, "outbounds": m, "url": TEST_URL, "interval": "5m",
+                         "tolerance": 50} for r, m in regions.items()]
+    cfg = {
+        "log": {"level": "warn", "timestamp": True},
+        "dns": {
+            "servers": [
+                {"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": G_SELECT},
+                {"type": "https", "tag": "dns-local", "server": "223.5.5.5"},
+            ],
+            "rules": [{"rule_set": ["geosite-cn"], "server": "dns-local"}],
+            "final": "dns-remote",
+            "strategy": "prefer_ipv4",
+        },
+        "inbounds": [
+            {"type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+             "auto_route": True, "strict_route": True, "stack": "mixed"},
+            {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890},
+        ],
+        "outbounds": [
+            {"type": "selector", "tag": G_SELECT, "outbounds": [G_AUTO, *regions.keys(), *names, "direct"],
+             "default": G_AUTO},
+            {"type": "urltest", "tag": G_AUTO, "outbounds": names or ["direct"], "url": TEST_URL,
+             "interval": "5m", "tolerance": 50},
+            {"type": "selector", "tag": G_AI,
+             "outbounds": [*[r for r in regions if "香港" not in r], G_SELECT]},
+            *region_outbounds,
+            *outs,
+            {"type": "direct", "tag": "direct"},
+        ],
+        "route": {
+            "rules": [
+                {"action": "sniff"},
+                {"protocol": "dns", "action": "hijack-dns"},
+                {"ip_is_private": True, "outbound": "direct"},
+                {"rule_set": ["geosite-category-ads-all"], "action": "reject"},
+                {"rule_set": ["geosite-openai", "geosite-anthropic"], "outbound": G_AI},
+                {"rule_set": ["geosite-geolocation-!cn"], "outbound": G_SELECT},
+                {"rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct"},
+            ],
+            "rule_set": [rs("geosite-category-ads-all", "geosite"), rs("geosite-openai", "geosite"),
+                         rs("geosite-anthropic", "geosite"), rs("geosite-geolocation-!cn", "geosite"),
+                         rs("geosite-cn", "geosite"), rs("geoip-cn", "geoip")],
+            "final": G_SELECT,
+            "auto_detect_interface": True,
+            "default_domain_resolver": "dns-local",
+        },
+        "experimental": {"cache_file": {"enabled": True}},
+    }
+    return json.dumps(cfg, ensure_ascii=False, indent=2)
+
+
+def detect_target(user_agent: str) -> str:
+    ua = (user_agent or "").lower()
+    if any(k in ua for k in ("clash", "mihomo", "stash", "meta", "flclash", "verge", "nyanpasu")):
+        return "clash"
+    if "sing-box" in ua or "sfa" in ua or "sfi" in ua or "hiddify" in ua:
+        return "singbox"
+    return "v2ray"

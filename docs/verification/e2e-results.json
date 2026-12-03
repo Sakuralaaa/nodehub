@@ -1,0 +1,132 @@
+[
+ [
+  "panel: server registered, agent secret issued",
+  true,
+  ""
+ ],
+ [
+  "migrate dry-run leaves configs untouched",
+  true,
+  ""
+ ],
+ [
+  "migrate dry-run validates proposal with xray -test",
+  true,
+  ""
+ ],
+ [
+  "migrate --apply succeeds and registers inbounds",
+  true,
+  "now nodehub-agent\n  systemctl restart none         # picks up HTTP auth (agent must be running first)\n  nodehub-agent check -c /tmp/nodehub-e2e/agent/config.json\nRollback any time:\n  nodehub-agent rollback -c /tmp/nodehub-e2e/agent/config.json --backup /tmp/nodehub-e2e/agent/backups/20261203-071102\n"
+ ],
+ [
+  "original configs backed up",
+  true,
+  ""
+ ],
+ [
+  "discovery: loopback inbounds registered disabled",
+  true,
+  ""
+ ],
+ [
+  "discovery: Reality endpoint with derived public key",
+  true,
+  ""
+ ],
+ [
+  "discovery: Hysteria2 endpoint",
+  true,
+  ""
+ ],
+ [
+  "agent rendered panel user into xray config",
+  true,
+  "['legacy-nh-vless-24443-0', 'u1', 'legacy-vless-ws-0', 'u1']"
+ ],
+ [
+  "user via VLESS WS downloads",
+  true,
+  ""
+ ],
+ [
+  "user via VLESS Reality downloads",
+  true,
+  ""
+ ],
+ [
+  "legacy (pre-migration) VLESS client still works",
+  true,
+  ""
+ ],
+ [
+  "user via Hysteria2 downloads (HTTP auth backend)",
+  true,
+  ""
+ ],
+ [
+  "legacy Hysteria2 password still works",
+  true,
+  ""
+ ],
+ [
+  "wrong Hysteria2 password rejected",
+  true,
+  ""
+ ],
+ [
+  "panel recorded user traffic from xray + hy2",
+  true,
+  "used_down=6296730 expected≥6291456"
+ ],
+ [
+  "server online with versions + totals",
+  true,
+  "xray=26.11.9 hy2=2.14.0 total=10497136"
+ ],
+ [
+  "per-user traffic series populated",
+  true,
+  ""
+ ],
+ [
+  "user marked limited after exceeding quota",
+  true,
+  "limited"
+ ],
+ [
+  "user removed from xray config",
+  true,
+  ""
+ ],
+ [
+  "user removed from running xray via API (rmu)",
+  true,
+  ""
+ ],
+ [
+  "limited user blocked on VLESS WS",
+  true,
+  ""
+ ],
+ [
+  "limited user rejected by Hysteria2 auth",
+  true,
+  ""
+ ],
+ [
+  "legacy clients unaffected",
+  true,
+  ""
+ ],
+ [
+  "audit log has agent discovery",
+  true,
+  ""
+ ],
+ [
+  "after reset, user is re-added and can connect",
+  true,
+  ""
+ ]
+]

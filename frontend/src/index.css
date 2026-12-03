@@ -1,0 +1,72 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg: 250 250 251;
+    --panel: 255 255 255;
+    --elev: 244 244 246;
+    --line: 229 229 234;
+    --fg: 17 17 22;
+    --muted: 96 96 110;
+    --subtle: 148 148 160;
+    --accent: 109 74 255;
+    --accent-fg: 255 255 255;
+    --ok: 22 163 74;
+    --warn: 217 119 6;
+    --bad: 220 38 38;
+    --shadow: 15 15 30;
+    --c1: #6d4aff;
+    --c2: #06b6d4;
+    --c3: #f59e0b;
+    --c4: #10b981;
+    --c5: #ec4899;
+    --grid: rgba(15, 15, 30, 0.06);
+  }
+  .dark {
+    --bg: 9 9 11;
+    --panel: 17 17 20;
+    --elev: 26 26 31;
+    --line: 39 39 46;
+    --fg: 237 237 242;
+    --muted: 161 161 175;
+    --subtle: 113 113 126;
+    --accent: 139 112 255;
+    --accent-fg: 255 255 255;
+    --ok: 52 211 153;
+    --warn: 251 191 36;
+    --bad: 248 113 113;
+    --shadow: 0 0 0;
+    --c1: #8b70ff;
+    --c2: #22d3ee;
+    --c3: #fbbf24;
+    --c4: #34d399;
+    --c5: #f472b6;
+    --grid: rgba(255, 255, 255, 0.06);
+  }
+  html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+  body { @apply bg-bg text-fg font-sans text-[13.5px] leading-[1.55]; font-feature-settings: 'cv11', 'ss01', 'ss03'; }
+  * { @apply border-line; }
+  ::selection { background: rgb(var(--accent) / 0.25); }
+  :focus-visible { outline: 2px solid rgb(var(--accent) / 0.6); outline-offset: 2px; border-radius: 6px; }
+  .tabular { font-variant-numeric: tabular-nums; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: rgb(var(--line)); border-radius: 8px; border: 2px solid rgb(var(--bg)); }
+  ::-webkit-scrollbar-track { background: transparent; }
+}
+
+@layer components {
+  .card { @apply rounded-xl border border-line bg-panel shadow-card; }
+  .hairline { @apply border-line; }
+  .kbd { @apply rounded border border-line bg-elev px-1.5 py-0.5 font-mono text-[11px] text-muted; }
+  .label { @apply text-[12px] font-medium text-muted; }
+  .glow { background: radial-gradient(600px circle at 0% 0%, rgb(var(--accent) / 0.10), transparent 40%); }
+}
+
+.recharts-cartesian-grid line { stroke: var(--grid); }
+.recharts-text { fill: rgb(var(--subtle)); font-size: 11px; }
+.recharts-tooltip-cursor { fill: rgb(var(--elev)); }
