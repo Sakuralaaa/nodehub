@@ -330,10 +330,18 @@ def group_shared_link(gid: int, body: SharedLinkIn, request: Request, db: Sessio
             db.add(shared)
         shared.enabled = True
         shared.quota_bytes = int(body.quota_gb * GB)
+        if body.reset_strategy is not None:
+            shared.reset_strategy = body.reset_strategy
+        if body.reset_day is not None:
+            shared.reset_day = body.reset_day
+        if shared.reset_strategy == "weekly":
+            shared.reset_day = min(max(shared.reset_day, 1), 7)
         shared.expire_at = _to_naive_utc(body.expire_at)
     elif shared is not None:
         shared.enabled = False
-    audit(db, request, "group.shared_link", f"group:{gid}", {"enabled": body.enabled})
+    audit(db, request, "group.shared_link", f"group:{gid}",
+          {"enabled": body.enabled, "quota_gb": body.quota_gb,
+           "reset_strategy": shared.reset_strategy if shared else None})
     db.commit()
     out = group_out(g)
     if shared is not None:

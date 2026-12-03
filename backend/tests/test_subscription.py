@@ -123,7 +123,10 @@ def test_token_regeneration_revokes_old_link(admin):
 
 def test_group_shared_link(admin):
     _s, _hk, _g_all, g_us = _setup(admin)
-    out = admin.post(f"/api/v1/groups/{g_us['id']}/shared-link", json={"enabled": True, "quota_gb": 50}).json()
+    out = admin.post(f"/api/v1/groups/{g_us['id']}/shared-link",
+                     json={"enabled": True, "quota_gb": 50, "reset_strategy": "monthly", "reset_day": 15}).json()
+    assert out["shared"]["reset_strategy"] == "monthly" and out["shared"]["reset_day"] == 15
+    assert out["shared"]["next_reset"] is not None
     tok = out["shared"]["token"]
     doc = yaml.safe_load(admin.get(f"/sub/{tok}?target=clash").text)
     assert len(doc["proxies"]) == 1

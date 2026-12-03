@@ -129,7 +129,9 @@ class GroupPatch(BaseModel):
 
 class SharedLinkIn(BaseModel):
     enabled: bool
-    quota_gb: float = 0
+    quota_gb: float = Field(0, ge=0)
+    reset_strategy: Reset | None = None
+    reset_day: int | None = Field(None, ge=1, le=31)
     expire_at: datetime | None = None
 
 

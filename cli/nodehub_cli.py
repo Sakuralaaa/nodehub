@@ -249,8 +249,14 @@ def cmd_groups(a) -> None:  # noqa: ANN001
         request("DELETE", f"/api/v1/groups/{resolve_group(a.ref)['id']}")
         print("deleted")
     elif a.action == "shared-link":
-        r = request("POST", f"/api/v1/groups/{resolve_group(a.ref)['id']}/shared-link",
-                    {"enabled": a.state == "on", "quota_gb": a.quota or 0})
+        body = {"enabled": a.state == "on", "quota_gb": a.quota or 0}
+        if a.reset is not None:
+            body["reset_strategy"] = a.reset
+        if a.reset_day is not None:
+            body["reset_day"] = a.reset_day
+        if a.expire:
+            body["expire_at"] = a.expire if "T" in a.expire else f"{a.expire}T23:59:59Z"
+        r = request("POST", f"/api/v1/groups/{resolve_group(a.ref)['id']}/shared-link", body)
         out(a, r, lambda r: print(r.get("shared_urls", {}).get("auto", "disabled")))
 
 
@@ -472,6 +478,9 @@ def build() -> argparse.ArgumentParser:
     x.add_argument("ref")
     x.add_argument("state", choices=["on", "off"])
     x.add_argument("--quota", type=float, help="GB")
+    x.add_argument("--reset", choices=["none", "daily", "weekly", "monthly"])
+    x.add_argument("--reset-day", type=int)
+    x.add_argument("--expire", help="YYYY-MM-DD or ISO8601")
     g.set_defaults(fn=cmd_groups)
 
     u = sp.add_parser("users", aliases=["user"], help="users")
