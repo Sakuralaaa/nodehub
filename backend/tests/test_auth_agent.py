@@ -152,3 +152,40 @@ def test_mcp_endpoint(admin):
     r = admin.post("/mcp", headers=H, json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
         "name": "list_api_tokens", "arguments": {}}}).json()
     assert r["result"]["isError"] is True  # write token can't use admin tools
+
+
+def test_server_quota_enforcement_and_isolation(admin):
+    vmiss = admin.post("/api/v1/servers", json={"name": "VMISS", "address": "la.example.com", "quota_gb": 1,
+                                                "reset_strategy": "monthly", "reset_day": 1}).json()
+    acck = admin.post("/api/v1/servers", json={"name": "Acck", "address": "hk.example.com", "quota_gb": 3}).json()
+    ep1 = admin.post("/api/v1/endpoints", json={"server_id": vmiss["id"], "protocol": "vless", "transport": "tcp",
+                                                "security": "reality", "port": 443, "reality_pbk": "K1",
+                                                "xray_tag": "vless-in"}).json()
+    ep2 = admin.post("/api/v1/endpoints", json={"server_id": acck["id"], "protocol": "vless", "transport": "ws",
+                                                "security": "tls", "port": 443, "xray_tag": "vless-ws"}).json()
+    g = admin.post("/api/v1/groups", json={"name": "lab", "endpoint_ids": [ep1["id"], ep2["id"]]}).json()
+    u = admin.post("/api/v1/users", json={"username": "alice", "group_ids": [g["id"]], "quota_gb": 500}).json()
+    hv = {"authorization": f"Bearer {vmiss['agent_secret']}", "x-node-id": str(vmiss["id"])}
+    ha = {"authorization": f"Bearer {acck['agent_secret']}", "x-node-id": str(acck["id"])}
+
+    # Both servers initially present in subscription & agent config
+    assert len(admin.get(f"/api/v1/users/{u['id']}/links").json()) == 2
+    assert len(admin.get("/api/agent/v1/config", headers=hv).json()["xray"]["inbounds"][0]["clients"]) == 1
+    assert len(admin.get("/api/agent/v1/config", headers=ha).json()["xray"]["inbounds"][0]["clients"]) == 1
+
+    # Push 1 GB on VMISS → VMISS crosses its own 1 GB limit while alice still has 499 GB left
+    r = admin.post("/api/agent/v1/report", headers=hv, json={"users": {f"u{u['id']}": {"up": 0, "down": 1024 ** 3}}})
+    assert r.json()["kick"] == [f"u{u['id']}"]
+    assert admin.get(f"/api/v1/servers/{vmiss['id']}").json()["limited"] is True
+    # VMISS agent config now has 0 clients; Acck still has alice
+    assert admin.get("/api/agent/v1/config", headers=hv).json()["xray"]["inbounds"][0]["clients"] == []
+    assert len(admin.get("/api/agent/v1/config", headers=ha).json()["xray"]["inbounds"][0]["clients"]) == 1
+    # Subscription omits VMISS, keeps Acck
+    links = admin.get(f"/api/v1/users/{u['id']}/links").json()
+    assert len(links) == 1 and "Acck" in links[0]["name"]
+
+    # Reset VMISS cycle traffic → VMISS restored automatically
+    admin.post(f"/api/v1/servers/{vmiss['id']}/reset-traffic")
+    assert admin.get(f"/api/v1/servers/{vmiss['id']}").json()["limited"] is False
+    assert len(admin.get("/api/agent/v1/config", headers=hv).json()["xray"]["inbounds"][0]["clients"]) == 1
+    assert len(admin.get(f"/api/v1/users/{u['id']}/links").json()) == 2

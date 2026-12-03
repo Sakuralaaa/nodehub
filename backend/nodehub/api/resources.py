@@ -41,7 +41,11 @@ def list_servers(db: Session = Depends(get_db), _=Depends(require_read)):
 
 @router.post("/servers", tags=["servers"], summary="Register a server. Returns the agent secret ONCE.")
 def create_server(body: ServerIn, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
-    s = Server(**body.model_dump())
+    data = body.model_dump()
+    quota_gb = data.pop("quota_gb", 0) or 0
+    if data.get("reset_strategy") == "weekly":
+        data["reset_day"] = min(max(data.get("reset_day", 1), 1), 7)
+    s = Server(**data, quota_bytes=int(quota_gb * GB))
     if not s.region:
         s.region = guess_region(s.name)
     secret = None
@@ -50,7 +54,7 @@ def create_server(body: ServerIn, request: Request, db: Session = Depends(get_db
         s.agent_secret_hash, s.agent_secret_hint = sha256(secret), secret[-4:]
     db.add(s)
     db.flush()
-    audit(db, request, "server.create", f"server:{s.id}", {"name": s.name})
+    audit(db, request, "server.create", f"server:{s.id}", {"name": s.name, "quota_gb": quota_gb})
     db.commit()
     out = server_out(s, with_endpoints=True)
     if secret:
@@ -74,9 +78,25 @@ def get_server(sid: int, db: Session = Depends(get_db), _=Depends(require_read))
 def patch_server(sid: int, body: ServerPatch, request: Request, db: Session = Depends(get_db),
                  _=Depends(require_write)):
     s = _get(db, Server, sid)
-    for k, v in body.model_dump(exclude_unset=True).items():
+    data = body.model_dump(exclude_unset=True)
+    if "quota_gb" in data:
+        s.quota_bytes = int((data.pop("quota_gb") or 0) * GB)
+    for k, v in data.items():
         setattr(s, k, v)
+    if s.reset_strategy == "weekly":
+        s.reset_day = min(max(s.reset_day, 1), 7)
     audit(db, request, "server.update", f"server:{sid}", body.model_dump(exclude_unset=True))
+    db.commit()
+    return server_out(s, with_endpoints=True)
+
+
+@router.post("/servers/{sid}/reset-traffic", tags=["servers"],
+             summary="Zero a server's current-cycle traffic usage (restores it if over quota)")
+def reset_server_traffic(sid: int, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
+    s = _get(db, Server, sid)
+    s.used_up = s.used_down = 0
+    s.last_reset_at = utcnow()
+    audit(db, request, "server.reset_traffic", f"server:{sid}", {"name": s.name})
     db.commit()
     return server_out(s, with_endpoints=True)
 

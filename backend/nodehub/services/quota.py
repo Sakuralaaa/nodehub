@@ -95,6 +95,20 @@ def is_active(user, now_utc: datetime) -> bool:  # noqa: ANN001
     return user_status(user, now_utc) == "active"
 
 
+def server_limited(server) -> bool:  # noqa: ANN001
+    """True when a server has a traffic quota configured and current-cycle usage reached/exceeded it."""
+    return bool(server.quota_bytes and (server.used_up or 0) + (server.used_down or 0) >= server.quota_bytes)
+
+
+def add_server_usage(server, up: int, down: int) -> bool:  # noqa: ANN001
+    """Add current-cycle traffic to a server; returns True if this call pushed it over quota."""
+    was_limited = server_limited(server)
+    up, down = max(int(up), 0), max(int(down), 0)
+    server.used_up = (server.used_up or 0) + up
+    server.used_down = (server.used_down or 0) + down
+    return not was_limited and server_limited(server)
+
+
 def add_usage(user, up: int, down: int, now_utc: datetime) -> bool:  # noqa: ANN001
     """Add traffic; returns True if this call pushed an active user over the edge (→ kick)."""
     was_active = is_active(user, now_utc)

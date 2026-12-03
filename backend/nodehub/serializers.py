@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .models import Endpoint, Group, Server, Setting, User, utcnow
 from .services.core import server_online
-from .services.quota import next_reset, user_status
+from .services.quota import next_reset, server_limited, user_status
 from .services.regions import flag, region_name
 from .services.subscription import endpoint_label
 
@@ -30,13 +30,19 @@ def base_url(request: Request, db: Session) -> str:
 
 
 def server_out(s: Server, *, with_endpoints: bool = False) -> dict:
+    now = utcnow()
     d = {
         "id": s.id, "name": s.name, "kind": s.kind, "address": s.address, "region": s.region,
         "flag": flag(s.region), "region_name": region_name(s.region) if s.region else "",
         "provider": s.provider, "note": s.note, "enabled": s.enabled, "sort_order": s.sort_order,
-        "online": server_online(s), "last_seen": iso(s.last_seen), "agent_version": s.agent_version,
+        "online": server_online(s, now), "last_seen": iso(s.last_seen), "agent_version": s.agent_version,
         "xray_version": s.xray_version, "hy2_version": s.hy2_version, "system": s.system_info or {},
-        "total_up": s.total_up, "total_down": s.total_down, "agent_secret_hint": s.agent_secret_hint,
+        "total_up": s.total_up, "total_down": s.total_down,
+        "quota_bytes": s.quota_bytes, "used_up": s.used_up, "used_down": s.used_down, "used_bytes": s.used_bytes,
+        "limited": server_limited(s), "reset_strategy": s.reset_strategy, "reset_day": s.reset_day,
+        "next_reset": iso(next_reset(s.reset_strategy, s.reset_day, now)),
+        "last_reset_at": iso(s.last_reset_at),
+        "agent_secret_hint": s.agent_secret_hint,
         "endpoint_count": len(s.endpoints), "created_at": iso(s.created_at),
     }
     if with_endpoints:

@@ -168,14 +168,15 @@ def cmd_servers(a) -> None:  # noqa: ANN001
     if a.action == "list":
         out(a, api("servers"), lambda rows: table(rows, [
             ("id", "ID"), ("name", "NAME"), ("kind", "KIND"), ("region", "REGION"), ("address", "ADDRESS"),
-            (lambda r: ("online" if r["online"] else "offline") if r["kind"] == "agent" else "-", "STATUS"),
+            (lambda r: ("limited" if r.get("limited") else ("online" if r["online"] else "offline")) if r["kind"] == "agent" else "-", "STATUS"),
             ("xray_version", "XRAY"), ("hy2_version", "HY2"), (lambda r: len(r["endpoints"]), "EPS"),
-            (lambda r: human(r["total_up"] + r["total_down"]), "TRAFFIC")]))
+            (lambda r: f"{human(r.get('used_bytes', 0))}/{human(r['quota_bytes'])}" if r.get("quota_bytes") else human(r["total_up"] + r["total_down"]), "TRAFFIC")]))
     elif a.action == "get":
         out(a, resolve_server(a.ref))
     elif a.action == "create":
         r = request("POST", "/api/v1/servers", {"name": a.name, "address": a.address or "", "region": a.region or "",
-                                                "kind": a.kind, "provider": a.provider or ""})
+                                                "kind": a.kind, "provider": a.provider or "",
+                                                "quota_gb": a.quota, "reset_strategy": a.reset, "reset_day": a.reset_day})
         if a.json:
             out(a, r)
         else:
@@ -189,6 +190,8 @@ def cmd_servers(a) -> None:  # noqa: ANN001
         print("deleted")
     elif a.action == "rotate-secret":
         out(a, request("POST", f"/api/v1/servers/{resolve_server(a.ref)['id']}/rotate-secret"))
+    elif a.action == "reset-traffic":
+        out(a, request("POST", f"/api/v1/servers/{resolve_server(a.ref)['id']}/reset-traffic"))
     elif a.action == "agent-config":
         out(a, api(f"servers/{resolve_server(a.ref)['id']}/agent-config"))
 
@@ -413,7 +416,7 @@ def build() -> argparse.ArgumentParser:
     s = sp.add_parser("servers", aliases=["server", "nodes"], help="servers (VPS)")
     ss = s.add_subparsers(dest="action", required=True)
     ss.add_parser("list")
-    for n in ("get", "delete", "rotate-secret", "agent-config"):
+    for n in ("get", "delete", "rotate-secret", "reset-traffic", "agent-config"):
         ss.add_parser(n).add_argument("ref", help="id or name")
     x = ss.add_parser("create")
     x.add_argument("name")
@@ -421,6 +424,9 @@ def build() -> argparse.ArgumentParser:
     x.add_argument("--region")
     x.add_argument("--provider")
     x.add_argument("--kind", choices=["agent", "static"], default="agent")
+    x.add_argument("--quota", type=float, default=0, help="per-server cycle quota in GB (0=unlimited)")
+    x.add_argument("--reset", choices=["none", "daily", "weekly", "monthly"], default="none")
+    x.add_argument("--reset-day", type=int, default=1)
     x = ss.add_parser("update")
     x.add_argument("ref")
     x.add_argument("--set", action="append", metavar="KEY=VALUE")

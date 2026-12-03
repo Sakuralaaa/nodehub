@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from ..config import settings
 from ..models import AuditLog, Endpoint, Server, TrafficSample, User, utcnow
-from .quota import add_usage, apply_reset, is_active, needs_reset
+from .quota import add_server_usage, add_usage, apply_reset, is_active, needs_reset, server_limited
 
 log = logging.getLogger("nodehub")
 
@@ -74,10 +74,11 @@ def build_agent_config(db: Session, srv: Server) -> dict:
     srv = db.scalar(select(Server).where(Server.id == srv.id).options(
         selectinload(Server.endpoints).selectinload(Endpoint.groups)))
     inbounds, hy2_users = [], {}
+    srv_active = bool(srv.enabled) and not server_limited(srv)
     for ep in srv.endpoints:
         if not ep.managed:
             continue
-        users = users_for_endpoint(db, ep, now) if ep.enabled else []
+        users = users_for_endpoint(db, ep, now) if (srv_active and ep.enabled) else []
         if ep.protocol == "hysteria2":
             for u in users:
                 hy2_users[u.password] = u.email
@@ -123,6 +124,8 @@ def ingest_report(db: Session, srv: Server, payload: dict) -> list[str]:
     n_down = int(tot.get("down", 0)) if tot else sum(int(t.get("down", 0)) for t in users_traffic.values())
     srv.total_up += max(n_up, 0)
     srv.total_down += max(n_down, 0)
+    crossed_srv = add_server_usage(srv, n_up, n_down)
+    srv_blocked = (not srv.enabled) or server_limited(srv)
     add_sample(db, bucket, srv.id, 0, max(n_up, 0), max(n_down, 0))
     srv.last_seen = now
     for k in ("agent_version", "xray_version", "hy2_version"):
@@ -131,11 +134,26 @@ def ingest_report(db: Session, srv: Server, payload: dict) -> list[str]:
     if isinstance(payload.get("system"), dict):
         srv.system_info = {k: v for k, v in payload["system"].items() if k in
                            ("uptime", "load", "os", "arch", "hostname", "xray_running", "hy2_running", "online")}
-    # anyone still online but no longer allowed (expired/disabled) also gets kicked
+    # if this server is disabled or over its own quota, kick every active user on THIS server only
+    if srv_blocked:
+        for email in users_traffic:
+            if isinstance(email, str) and email.startswith("u") and email[1:].isdigit() and email not in kick:
+                kick.append(email)
+        if crossed_srv:
+            srv_full = db.scalar(select(Server).where(Server.id == srv.id).options(
+                selectinload(Server.endpoints).selectinload(Endpoint.groups)))
+            if srv_full:
+                for ep in srv_full.endpoints:
+                    if not ep.managed or not ep.enabled:
+                        continue
+                    for u in users_for_endpoint(db, ep, now):
+                        if u.email not in kick:
+                            kick.append(u.email)
+    # anyone still online but no longer allowed (expired/disabled, or server blocked) also gets kicked
     for email in payload.get("online") or []:
         if isinstance(email, str) and email.startswith("u") and email[1:].isdigit():
             u = users.get(int(email[1:])) or db.get(User, int(email[1:]))
-            if u is None or not is_active(u, now):
+            if srv_blocked or u is None or not is_active(u, now):
                 if email not in kick:
                     kick.append(email)
     return kick
@@ -145,11 +163,16 @@ def ingest_report(db: Session, srv: Server, payload: dict) -> list[str]:
 def run_maintenance(db: Session) -> dict:
     now = utcnow()
     resets = 0
+    server_resets = 0
     for u in db.scalars(select(User).where(User.reset_strategy != "none")):
         if needs_reset(u, now):
             apply_reset(u, now)
             resets += 1
+    for s in db.scalars(select(Server).where(Server.reset_strategy != "none")):
+        if needs_reset(s, now):
+            apply_reset(s, now)
+            server_resets += 1
     cutoff = now - timedelta(days=settings.retention_days)
     db.execute(delete(TrafficSample).where(TrafficSample.bucket < cutoff))
     db.commit()
-    return {"resets": resets}
+    return {"resets": resets, "server_resets": server_resets}

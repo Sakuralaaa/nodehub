@@ -15,7 +15,7 @@ from ..security import (CSRF_COOKIE, SESSION_COOKIE, Principal, client_ip, creat
                         login_limiter, require_admin, require_read, resolve_principal, verify_password)
 from ..serializers import get_setting, iso
 from ..services.core import audit, server_online
-from ..services.quota import user_status
+from ..services.quota import server_limited, user_status
 
 router = APIRouter(prefix="/api/v1")
 
@@ -184,9 +184,11 @@ def summary(db: Session = Depends(get_db), _=Depends(require_read)):
             and user_status(u, now) == "active"]
     expiring = [u for u in users if u.expire_at and now < u.expire_at < now + timedelta(days=7)]
     agent_servers = [s for s in servers if s.kind == "agent"]
+    servers_near_quota = [s for s in agent_servers if s.quota_bytes and s.used_bytes / s.quota_bytes >= 0.8]
     return {
         "servers": {"total": len(servers), "agent": len(agent_servers),
                     "online": sum(1 for s in agent_servers if server_online(s, now)),
+                    "limited": sum(1 for s in agent_servers if server_limited(s)),
                     "static": len(servers) - len(agent_servers)},
         "endpoints": db.scalar(select(func.count(Endpoint.id))) or 0,
         "groups": db.scalar(select(func.count(Group.id))) or 0,
@@ -197,6 +199,9 @@ def summary(db: Session = Depends(get_db), _=Depends(require_read)):
         "near_quota": [{"id": u.id, "username": u.username, "used_bytes": u.used_bytes,
                         "quota_bytes": u.quota_bytes} for u in near][:8],
         "expiring_soon": [{"id": u.id, "username": u.username, "expire_at": iso(u.expire_at)} for u in expiring][:8],
+        "servers_near_quota": [{"id": s.id, "name": s.name, "used_bytes": s.used_bytes,
+                                "quota_bytes": s.quota_bytes, "limited": server_limited(s)}
+                               for s in servers_near_quota][:8],
     }
 
 

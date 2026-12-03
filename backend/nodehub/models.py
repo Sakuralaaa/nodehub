@@ -60,11 +60,21 @@ class Server(Base):
     system_info: Mapped[dict] = mapped_column(JSON, default=dict)
     total_up: Mapped[int] = mapped_column(BigInteger, default=0)
     total_down: Mapped[int] = mapped_column(BigInteger, default=0)
+    quota_bytes: Mapped[int] = mapped_column(BigInteger, default=0)  # 0 = unlimited
+    used_up: Mapped[int] = mapped_column(BigInteger, default=0)      # current cycle upload
+    used_down: Mapped[int] = mapped_column(BigInteger, default=0)    # current cycle download
+    reset_strategy: Mapped[str] = mapped_column(String(16), default="none")  # none|daily|weekly|monthly
+    reset_day: Mapped[int] = mapped_column(Integer, default=1)       # weekly: 1=Mon..7=Sun; monthly: 1..31
+    last_reset_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=utcnow)
     config_revision: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     endpoints: Mapped[list[Endpoint]] = relationship(back_populates="server", cascade="all, delete-orphan",
                                                      order_by="Endpoint.sort_order")
+
+    @property
+    def used_bytes(self) -> int:
+        return (self.used_up or 0) + (self.used_down or 0)
 
 
 class Endpoint(Base):

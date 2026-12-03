@@ -94,6 +94,8 @@ export interface Server {
   id: number; name: string; kind: 'agent' | 'static'; address: string; region: string; flag: string; region_name: string
   provider: string; note: string; enabled: boolean; online: boolean; last_seen: string | null; agent_version: string
   xray_version: string; hy2_version: string; system: ServerSystem; total_up: number; total_down: number
+  quota_bytes: number; used_up: number; used_down: number; used_bytes: number; limited: boolean
+  reset_strategy: string; reset_day: number; next_reset: string | null; last_reset_at: string | null
   endpoints: Endpoint[]; agent_secret_hint: string; agent_secret?: string; install?: string
 }
 
@@ -128,7 +130,7 @@ export interface Series {
 }
 
 export interface DashboardSummary {
-  servers: { total: number; agent: number; online: number; static: number }
+  servers: { total: number; agent: number; online: number; limited?: number; static: number }
   endpoints: number
   groups: number
   users: { total: number; active?: number; limited?: number; expired?: number; disabled?: number }
@@ -137,6 +139,7 @@ export interface DashboardSummary {
   traffic_30d: { up: number; down: number }
   near_quota: { id: number; username: string; used_bytes: number; quota_bytes: number }[]
   expiring_soon: { id: number; username: string; expire_at: string }[]
+  servers_near_quota?: { id: number; name: string; used_bytes: number; quota_bytes: number; limited: boolean }[]
 }
 
 export interface TopUserItem {

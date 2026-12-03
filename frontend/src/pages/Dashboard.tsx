@@ -88,7 +88,17 @@ export default function Dashboard() {
               <>
                 <Stat icon={<Activity />} label={t('24 小时流量', 'Traffic · 24h')} value={dv} unit={du} trend={trend} sub={<>↑ {bytes(s.traffic_24h.up)} · ↓ {bytes(s.traffic_24h.down)}</>} />
                 <Stat icon={<HardDrive />} label={t('30 天流量', 'Traffic · 30d')} value={mv} unit={mu} sub={t('全部节点合计', 'All nodes combined')} />
-                <Stat icon={<Server />} label={t('在线节点', 'Nodes online')} value={<>{s.servers.online}<span className="text-[15px] font-normal text-subtle">/{s.servers.agent}</span></>} sub={s.servers.static ? t(`另有 ${s.servers.static} 个静态导入`, `+${s.servers.static} static`) : t('Agent 心跳正常', 'Agent heartbeats')} />
+                <Stat
+                  icon={<Server />}
+                  label={t('在线节点', 'Nodes online')}
+                  value={<>{s.servers.online}<span className="text-[15px] font-normal text-subtle">/{s.servers.agent}</span></>}
+                  sub={
+                    <span className="flex flex-wrap gap-x-2 gap-y-0.5">
+                      {s.servers.limited ? <span className="text-bad">{t(`${s.servers.limited} 超额熔断`, `${s.servers.limited} limited`)}</span> : null}
+                      {s.servers.static ? <span>{t(`另有 ${s.servers.static} 个静态导入`, `+${s.servers.static} static`)}</span> : (!s.servers.limited ? <span>{t('Agent 心跳正常', 'Agent heartbeats')}</span> : null)}
+                    </span>
+                  }
+                />
                 <Stat
                   icon={<Users />}
                   label={t('活跃用户', 'Active users')}
@@ -146,8 +156,12 @@ export default function Dashboard() {
                         <div className="flex items-center gap-2">
                           <span className="truncate font-medium text-fg">{x.name}</span>
                           <StatusDot on={x.online} />
+                          {x.limited && <Badge tone="bad">{t('超额', 'Limited')}</Badge>}
                         </div>
-                        <div className="truncate text-[12px] text-subtle">{x.online ? t('在线', 'Online') : t('离线', 'Offline')} · {ago(x.last_seen)} · Xray {x.xray_version || '—'}</div>
+                        <div className="truncate text-[12px] text-subtle">
+                          {x.online ? t('在线', 'Online') : t('离线', 'Offline')} · {ago(x.last_seen)}
+                          {x.quota_bytes > 0 ? ` · ${bytes(x.used_bytes)}/${bytes(x.quota_bytes, 0)}` : ` · Xray ${x.xray_version || '—'}`}
+                        </div>
                       </div>
                       <div className="text-right">
                         <div className="tabular text-[13px] font-medium">{bytes(tr ? tr.up + tr.down : 0)}</div>
@@ -220,6 +234,18 @@ export default function Dashboard() {
             <Card>
               <CardHeader title={t('需要关注', 'Needs attention')} />
               <div className="mt-2 divide-y divide-line">
+                {s?.servers_near_quota?.map((srv) => (
+                  <div key={`sq${srv.id}`} className="flex items-center gap-3 px-5 py-2.5">
+                    <span className={cn('grid h-7 w-7 shrink-0 place-items-center rounded-md', srv.limited ? 'bg-bad/10 text-bad' : 'bg-warn/10 text-warn')}><Server className="h-3.5 w-3.5" /></span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium">{srv.name}</div>
+                      <div className="text-[12px] text-subtle">
+                        {srv.limited ? t('单机超额已熔断', 'Server over quota (cut off)') : t('单机流量即将用尽', 'Server almost out of quota')} · {bytes(srv.used_bytes)} / {bytes(srv.quota_bytes, 0)}
+                      </div>
+                    </div>
+                    {srv.limited && <Badge tone="bad">{t('超额', 'Limited')}</Badge>}
+                  </div>
+                ))}
                 {s?.near_quota.map((u) => (
                   <div key={`q${u.id}`} className="flex items-center gap-3 px-5 py-2.5">
                     <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-warn/10 text-warn"><AlertTriangle className="h-3.5 w-3.5" /></span>
@@ -239,7 +265,7 @@ export default function Dashboard() {
                     <Badge tone="bad">{t('离线', 'Offline')}</Badge>
                   </div>
                 ))}
-                {s && !s.near_quota.length && !s.expiring_soon.length && agentServers.every((x) => x.online) && (
+                {s && !s.near_quota.length && !s.expiring_soon.length && !s.servers_near_quota?.length && agentServers.every((x) => x.online) && (
                   <div className="px-5 py-8 text-center text-[12.5px] text-subtle">{t('所有节点与配额均处于正常状态', 'All systems nominal')}</div>
                 )}
               </div>

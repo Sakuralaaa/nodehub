@@ -26,6 +26,9 @@ class ServerIn(BaseModel):
     note: str = ""
     enabled: bool = True
     sort_order: int = 0
+    quota_gb: float = Field(0, ge=0, description="Per-server cycle quota in GB (0 = unlimited)")
+    reset_strategy: Reset = "none"
+    reset_day: int = Field(1, ge=1, le=31)
 
 
 class ServerPatch(BaseModel):
@@ -36,6 +39,9 @@ class ServerPatch(BaseModel):
     note: str | None = None
     enabled: bool | None = None
     sort_order: int | None = None
+    quota_gb: float | None = Field(None, ge=0)
+    reset_strategy: Reset | None = None
+    reset_day: int | None = Field(None, ge=1, le=31)
 
 
 class EndpointIn(BaseModel):

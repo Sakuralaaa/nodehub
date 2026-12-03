@@ -1,13 +1,16 @@
-import { Cpu, Download, FileInput, KeyRound, MoreHorizontal, Pencil, Plus, RefreshCcw, Server as ServerIcon, Terminal, Trash2 } from 'lucide-react'
+import { Cpu, Download, FileInput, KeyRound, MoreHorizontal, Pencil, Plus, RefreshCcw, RotateCcw, Server as ServerIcon, Terminal, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Flag, ProtoBadge, transportLabel } from '@/components/shared'
-import { Badge, Button, Card, CodeBlock, Confirm, Dialog, Empty, ErrorState, Field, Input, Menu, MenuContent, MenuItem, MenuSep, MenuTrigger, PageHeader, Select, Skeleton, StatusDot, Switch, Textarea, Tip } from '@/components/ui'
+import { Badge, Button, Card, CodeBlock, Confirm, Dialog, Empty, ErrorState, Field, Input, Menu, MenuContent, MenuItem, MenuSep, MenuTrigger, PageHeader, Progress, Select, Skeleton, StatusDot, Switch, Textarea, Tip } from '@/components/ui'
 import { del, get, patch, post, type AgentConfigPreview, type Endpoint, type Group, type ImportPreview, type RotateSecretResult, type Server } from '@/lib/api'
-import { ago, bytes, cn, duration } from '@/lib/format'
+import { ago, bytes, cn, date, duration, pct } from '@/lib/format'
 import { usePageTitle, useQuery } from '@/lib/hooks'
 import { useT } from '@/lib/i18n'
 
+const GB = 1024 ** 3
+const WD_ZH = ['一', '二', '三', '四', '五', '六', '日']
+const WD_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const REGIONS = ['US', 'HK', 'SG', 'JP', 'TW', 'KR', 'GB', 'DE', 'NL', 'CA', 'AU']
 const SS_METHODS = [
   '2022-blake3-aes-128-gcm',
@@ -23,14 +26,43 @@ function ServerDialog({ open, onOpenChange, server, onDone }: { open: boolean; o
   const [f, setF] = useState<Record<string, any>>({})
   const [created, setCreated] = useState<Server | null>(null)
   const [busy, setBusy] = useState(false)
-  const v = { name: '', kind: 'agent', address: '', region: '', provider: '', note: '', ...server, ...f }
+  const base = server
+    ? {
+      name: server.name,
+      kind: server.kind,
+      address: server.address,
+      region: server.region,
+      provider: server.provider,
+      note: server.note,
+      quota_gb: server.quota_bytes ? +(server.quota_bytes / GB).toFixed(2) : 0,
+      reset_strategy: server.reset_strategy || 'none',
+      reset_day: server.reset_strategy === 'weekly' ? Math.min(Math.max(server.reset_day || 1, 1), 7) : (server.reset_day || 1),
+    }
+    : { name: '', kind: 'agent', address: '', region: '', provider: '', note: '', quota_gb: 0, reset_strategy: 'monthly', reset_day: 1 }
+  const v = { ...base, ...f }
   const set = (k: string, val: any) => setF((p) => ({ ...p, [k]: val }))
+  const onStrategyChange = (strategy: string) => {
+    setF((p) => {
+      const curDay = Number(p.reset_day ?? base.reset_day) || 1
+      const nextDay = strategy === 'weekly' ? Math.min(Math.max(curDay, 1), 7) : Math.min(Math.max(curDay, 1), 31)
+      return { ...p, reset_strategy: strategy, reset_day: nextDay }
+    })
+  }
   const close = (o: boolean) => { if (!o) { setF({}); setCreated(null) } onOpenChange(o) }
   const save = async () => {
     setBusy(true)
     try {
+      const rawDay = Number(v.reset_day) || 1
+      const resetDay = v.reset_strategy === 'weekly' ? Math.min(Math.max(rawDay, 1), 7) : Math.min(Math.max(rawDay, 1), 31)
+      const quotaGb = Math.max(0, Number(v.quota_gb) || 0)
       if (server) {
-        if (Object.keys(f).length > 0) await patch(`servers/${server.id}`, f)
+        const body: Record<string, any> = { ...f }
+        if (body.quota_gb !== undefined) body.quota_gb = quotaGb
+        if (body.reset_day !== undefined || body.reset_strategy !== undefined) {
+          body.reset_strategy = v.reset_strategy
+          body.reset_day = resetDay
+        }
+        if (Object.keys(body).length > 0) await patch(`servers/${server.id}`, body)
         toast.success(t('已保存', 'Saved'))
         close(false)
       } else {
@@ -41,6 +73,7 @@ function ServerDialog({ open, onOpenChange, server, onDone }: { open: boolean; o
           region: v.region,
           provider: v.provider.trim(),
           note: v.note.trim(),
+          ...(v.kind === 'agent' ? { quota_gb: quotaGb, reset_strategy: v.reset_strategy, reset_day: resetDay } : {}),
         })
         if (s.agent_secret) setCreated(s)
         else {
@@ -93,6 +126,31 @@ nodehub-agent check -c /etc/nodehub-agent/config.json`}</CodeBlock>
               <option value="static">{t('静态（仅分享链接，无统计）', 'Static (links only, no stats)')}</option>
             </Select>
           </Field>
+        )}
+        {v.kind === 'agent' && (
+          <>
+            <Field label={t('单机流量限额 (GB)', 'Server quota (GB)')} hint={t('0 不限；超额仅断开本机，不影响其他节点', '0 = unlimited; cuts off only this server')}>
+              <Input type="number" min={0} step="any" value={v.quota_gb} onChange={(e) => set('quota_gb', e.target.value)} placeholder="0" />
+            </Field>
+            <Field as="div" label={t('限额重置周期', 'Quota reset cycle')}>
+              <div className="flex gap-2">
+                <Select value={v.reset_strategy} onChange={(e) => onStrategyChange(e.target.value)} className="min-w-[100px] flex-1">
+                  <option value="none">{t('不重置', 'Never')}</option>
+                  <option value="daily">{t('每日', 'Daily')}</option>
+                  <option value="weekly">{t('每周', 'Weekly')}</option>
+                  <option value="monthly">{t('每月', 'Monthly')}</option>
+                </Select>
+                {v.reset_strategy === 'weekly' && (
+                  <Select value={String(v.reset_day)} onChange={(e) => set('reset_day', Number(e.target.value))} className="w-24">
+                    {WD_ZH.map((w, i) => <option key={i} value={i + 1}>{t(`周${w}`, WD_EN[i])}</option>)}
+                  </Select>
+                )}
+                {v.reset_strategy === 'monthly' && (
+                  <Input type="number" min={1} max={31} value={v.reset_day} onChange={(e) => set('reset_day', e.target.value)} className="w-16" title="1–31" />
+                )}
+              </div>
+            </Field>
+          </>
         )}
         <Field label={t('备注', 'Note')} className="col-span-2"><Input value={v.note} onChange={(e) => set('note', e.target.value)} /></Field>
       </div>
@@ -394,12 +452,13 @@ function redactAgentConfig(cfg: AgentConfigPreview) {
 
 function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Server; groups: Group[]; onEdit: () => void; onReload: () => void; onAddEp: () => void; onEditEp: (e: Endpoint) => void }) {
   const { t } = useT()
-  const [confirm, setConfirm] = useState<null | 'server' | 'rotate' | Endpoint>(null)
+  const [confirm, setConfirm] = useState<null | 'server' | 'rotate' | 'reset' | Endpoint>(null)
   const [secret, setSecret] = useState<RotateSecretResult | null>(null)
   const [preview, setPreview] = useState<AgentConfigPreview | null>(null)
   const [togglingEp, setTogglingEp] = useState<number | null>(null)
   const sys = s.system || {}
   const groupName = (id: number) => groups.find((g) => g.id === id)?.name
+  const quotaPct = s.quota_bytes ? pct(s.used_bytes, s.quota_bytes) : 0
 
   const loadPreview = async () => {
     try {
@@ -441,6 +500,7 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
             {s.kind === 'agent' ? (
               <Badge tone={s.online ? 'ok' : 'bad'}><StatusDot on={s.online} />{s.online ? t('在线', 'Online') : t('离线', 'Offline')}</Badge>
             ) : <Badge tone="info">{t('静态导入', 'Static')}</Badge>}
+            {s.limited && <Badge tone="bad" dot>{t('超额熔断', 'Over quota')}</Badge>}
             {!s.enabled && <Badge>{t('已停用', 'Disabled')}</Badge>}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-subtle">
@@ -468,6 +528,7 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
               {s.kind === 'agent' && (
                 <>
                   <MenuItem icon={<Terminal />} onSelect={loadPreview}>{t('预览 Agent 配置', 'Preview agent config')}</MenuItem>
+                  <MenuItem icon={<RotateCcw />} onSelect={() => setConfirm('reset')}>{t('重置本周期流量', 'Reset cycle traffic')}</MenuItem>
                   <MenuItem icon={<KeyRound />} onSelect={() => setConfirm('rotate')}>{t('重置密钥 / 安装命令', 'Rotate secret / install cmd')}</MenuItem>
                 </>
               )}
@@ -478,6 +539,25 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
           </Menu>
         </div>
       </div>
+      {s.kind === 'agent' && s.quota_bytes > 0 && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-line bg-elev/25 px-5 py-2.5 text-[12px]">
+          <span className="font-medium text-muted">{t('单机限额', 'Server quota')}</span>
+          <div className="min-w-[140px] flex-1 max-w-xs">
+            <Progress value={quotaPct} />
+          </div>
+          <span className="tabular text-muted">
+            <span className={cn('font-medium', quotaPct >= 100 ? 'text-bad' : quotaPct >= 80 ? 'text-warn' : 'text-fg')}>{bytes(s.used_bytes)}</span>
+            {' / '}{bytes(s.quota_bytes, 0)}
+            <span className="ml-1.5 text-subtle">({quotaPct.toFixed(0)}%)</span>
+          </span>
+          {s.next_reset && (
+            <span className="text-subtle">{t('下次重置', 'Resets')} {date(s.next_reset)}</span>
+          )}
+          {s.limited && (
+            <span className="text-bad">{t('已自动断开本机并从订阅隐藏', 'Cut off & hidden from subscriptions')}</span>
+          )}
+        </div>
+      )}
       {s.kind === 'agent' && Array.isArray(sys.load) && sys.load.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-line bg-elev/35 px-5 py-2 text-[12px] text-muted">
           <span className="flex items-center gap-1.5"><Cpu className="h-3.5 w-3.5 text-subtle" />{t('负载', 'Load')} <span className="tabular font-mono text-fg">{sys.load.map((x) => Number(x).toFixed(2)).join(' · ')}</span></span>
@@ -523,19 +603,24 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
       <Confirm
         open={!!confirm}
         onOpenChange={(o) => !o && setConfirm(null)}
+        danger={confirm !== 'reset'}
         title={
           confirm === 'server'
             ? t(`删除服务器「${s.name}」？`, `Delete server “${s.name}”?`)
             : confirm === 'rotate'
               ? t(`重置「${s.name}」的 Agent 密钥？`, `Rotate agent secret for “${s.name}”?`)
-              : t('删除此端点？', 'Delete this endpoint?')
+              : confirm === 'reset'
+                ? t(`重置「${s.name}」本周期流量？`, `Reset cycle traffic for “${s.name}”?`)
+                : t('删除此端点？', 'Delete this endpoint?')
         }
         message={
           confirm === 'rotate'
             ? t('旧密钥将立即失效，VPS 上的 Agent 在更新密钥或重新运行安装命令前会停止上报与同步。', 'The current secret will stop working immediately until updated on the VPS.')
-            : undefined
+            : confirm === 'reset'
+              ? t('将清零该服务器当前周期的流量计数；若此前因超额熔断，将自动恢复节点与订阅。', 'Zeroes current-cycle usage on this server; restores service immediately if over quota.')
+              : undefined
         }
-        confirmText={confirm === 'rotate' ? t('重置密钥', 'Rotate secret') : undefined}
+        confirmText={confirm === 'rotate' ? t('重置密钥', 'Rotate secret') : confirm === 'reset' ? t('重置流量', 'Reset traffic') : undefined}
         onConfirm={async () => {
           if (confirm === 'server') {
             await del(`servers/${s.id}`)
@@ -545,6 +630,10 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
             const res = await post<RotateSecretResult>(`servers/${s.id}/rotate-secret`)
             setSecret(res)
             toast.success(t('已生成新密钥', 'New secret issued'))
+          } else if (confirm === 'reset') {
+            await post(`servers/${s.id}/reset-traffic`)
+            toast.success(t('已重置服务器流量', 'Server traffic reset'))
+            onReload()
           } else if (confirm) {
             await del(`endpoints/${confirm.id}`)
             toast.success(t('已删除', 'Deleted'))

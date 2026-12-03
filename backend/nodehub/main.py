@@ -63,8 +63,8 @@ async def maintenance_loop() -> None:
         try:
             with SessionLocal() as db:
                 res = run_maintenance(db)
-                if res["resets"]:
-                    log.info("traffic reset for %d users", res["resets"])
+                if res["resets"] or res.get("server_resets"):
+                    log.info("traffic reset: %d users, %d servers", res["resets"], res.get("server_resets", 0))
         except Exception:  # noqa: BLE001
             log.exception("maintenance failed")
         await asyncio.sleep(60)

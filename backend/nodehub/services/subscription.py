@@ -8,6 +8,7 @@ from collections import OrderedDict
 import yaml
 
 from .links import render_link
+from .quota import server_limited
 from .regions import flag, region_name
 
 PROTO_LABEL = {"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan", "hysteria2": "Hy2", "ss": "SS"}
@@ -81,7 +82,7 @@ def user_endpoints(user) -> list:  # noqa: ANN001
     seen, out = set(), []
     for g in user.groups:
         for ep in g.endpoints:
-            if ep.id in seen or not ep.enabled or not ep.server.enabled:
+            if ep.id in seen or not ep.enabled or not ep.server.enabled or server_limited(ep.server):
                 continue
             seen.add(ep.id)
             out.append(ep)
