@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import secrets
 import uuid as uuidlib
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import or_, select
@@ -117,7 +118,17 @@ def list_endpoints(server_id: int | None = None, db: Session = Depends(get_db), 
     return [endpoint_out(e) for e in db.scalars(q)]
 
 
-def _validate_ep(e: Endpoint) -> None:
+def _to_naive_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _validate_ep(e: Endpoint, srv: Server | None = None) -> None:
+    if srv is not None and srv.kind == "static":
+        e.managed = False
     if e.protocol == "hysteria2":
         e.security, e.transport = "tls", "udp"
     if e.security == "reality" and not e.reality_pbk:
@@ -130,9 +141,9 @@ def _validate_ep(e: Endpoint) -> None:
 
 @router.post("/endpoints", tags=["endpoints"], summary="Create an endpoint (inbound) on a server")
 def create_endpoint(body: EndpointIn, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
-    _get(db, Server, body.server_id)
+    srv = _get(db, Server, body.server_id)
     e = Endpoint(**body.model_dump())
-    _validate_ep(e)
+    _validate_ep(e, srv)
     db.add(e)
     db.flush()
     audit(db, request, "endpoint.create", f"endpoint:{e.id}", body.model_dump())
@@ -147,7 +158,7 @@ def patch_endpoint(eid: int, body: EndpointPatch, request: Request, db: Session 
     e = _get(db, Endpoint, eid)
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(e, k, v)
-    _validate_ep(e)
+    _validate_ep(e, e.server)
     audit(db, request, "endpoint.update", f"endpoint:{eid}", body.model_dump(exclude_unset=True))
     db.commit()
     return endpoint_out(e)
@@ -299,7 +310,7 @@ def group_shared_link(gid: int, body: SharedLinkIn, request: Request, db: Sessio
             db.add(shared)
         shared.enabled = True
         shared.quota_bytes = int(body.quota_gb * GB)
-        shared.expire_at = body.expire_at.replace(tzinfo=None) if body.expire_at else None
+        shared.expire_at = _to_naive_utc(body.expire_at)
     elif shared is not None:
         shared.enabled = False
     audit(db, request, "group.shared_link", f"group:{gid}", {"enabled": body.enabled})
@@ -340,9 +351,10 @@ def _set_groups(db: Session, u: User, ids: list[int]) -> None:
 def create_user(body: UserIn, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
     if db.scalar(select(User).where(User.username == body.username)):
         raise HTTPException(409, "username exists")
+    reset_day = min(max(body.reset_day, 1), 7) if body.reset_strategy == "weekly" else body.reset_day
     u = User(username=body.username, note=body.note, enabled=body.enabled, quota_bytes=int(body.quota_gb * GB),
-             reset_strategy=body.reset_strategy, reset_day=body.reset_day,
-             expire_at=body.expire_at.replace(tzinfo=None) if body.expire_at else None)
+             reset_strategy=body.reset_strategy, reset_day=reset_day,
+             expire_at=_to_naive_utc(body.expire_at))
     _set_groups(db, u, body.group_ids)
     db.add(u)
     db.flush()
@@ -370,12 +382,14 @@ def patch_user(uid: int, body: UserPatch, request: Request, db: Session = Depend
         u.expire_at = None
         data.pop("expire_at", None)
     if data.get("expire_at"):
-        data["expire_at"] = data["expire_at"].replace(tzinfo=None)
+        data["expire_at"] = _to_naive_utc(data["expire_at"])
     if "username" in data and data["username"] != u.username and \
             db.scalar(select(User).where(User.username == data["username"])):
         raise HTTPException(409, "username exists")
     for k, v in data.items():
         setattr(u, k, v)
+    if u.reset_strategy == "weekly":
+        u.reset_day = min(max(u.reset_day, 1), 7)
     audit(db, request, "user.update", f"user:{uid}", body.model_dump(exclude_unset=True, mode="json"))
     db.commit()
     return user_out(u)

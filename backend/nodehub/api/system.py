@@ -71,7 +71,12 @@ def _series(db: Session, rng: str, *, server_id: int | None = None, user_id: int
         raise HTTPException(422, "range must be 24h, 7d or 30d")
     span, step = RANGES[rng]
     now = utcnow()
-    start = (now - span).replace(minute=0, second=0, microsecond=0)
+    if step == "hour":
+        end = now.replace(minute=0, second=0, microsecond=0)
+        start = end - timedelta(hours=23)
+    else:
+        end = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        start = end - timedelta(days=span.days - 1)
     q = select(TrafficSample).where(TrafficSample.bucket >= start)
     if user_id is not None:
         q = q.where(TrafficSample.user_id == user_id)
@@ -142,7 +147,11 @@ def top_users(range: str = "7d", limit: int = 10, db: Session = Depends(get_db),
 @router.get("/traffic/servers", tags=["traffic"], summary="Per-server traffic totals in a time range")
 def server_traffic(range: str = "24h", db: Session = Depends(get_db), _=Depends(require_read)):  # noqa: A002
     span, _s = RANGES.get(range, RANGES["24h"])
-    start = utcnow() - span
+    now = utcnow()
+    if range == "24h":
+        start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=23)
+    else:
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=span.days - 1)
     rows = dict((sid, (int(u or 0), int(d or 0))) for sid, u, d in db.execute(
         select(TrafficSample.server_id, func.sum(TrafficSample.up), func.sum(TrafficSample.down))
         .where(TrafficSample.bucket >= start, TrafficSample.user_id == 0).group_by(TrafficSample.server_id)))
@@ -160,13 +169,17 @@ def summary(db: Session = Depends(get_db), _=Depends(require_read)):
     for u in users:
         st = user_status(u, now)
         statuses[st] = statuses.get(st, 0) + 1
+    hour_now = now.replace(minute=0, second=0, microsecond=0)
+    day_start = hour_now - timedelta(hours=23)
+    prev_start = day_start - timedelta(hours=24)
     day = db.execute(select(func.sum(TrafficSample.up), func.sum(TrafficSample.down)).where(
-        TrafficSample.bucket >= now - timedelta(hours=24), TrafficSample.user_id == 0)).one()
+        TrafficSample.bucket >= day_start, TrafficSample.user_id == 0)).one()
     prev = db.execute(select(func.sum(TrafficSample.up), func.sum(TrafficSample.down)).where(
-        TrafficSample.bucket >= now - timedelta(hours=48), TrafficSample.bucket < now - timedelta(hours=24),
+        TrafficSample.bucket >= prev_start, TrafficSample.bucket < day_start,
         TrafficSample.user_id == 0)).one()
     month = db.execute(select(func.sum(TrafficSample.up), func.sum(TrafficSample.down)).where(
-        TrafficSample.bucket >= now - timedelta(days=30), TrafficSample.user_id == 0)).one()
+        TrafficSample.bucket >= now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=29),
+        TrafficSample.user_id == 0)).one()
     near = [u for u in users if u.quota_bytes and u.used_bytes / u.quota_bytes >= 0.8
             and user_status(u, now) == "active"]
     expiring = [u for u in users if u.expire_at and now < u.expire_at < now + timedelta(days=7)]

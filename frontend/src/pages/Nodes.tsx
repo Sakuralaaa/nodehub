@@ -2,36 +2,54 @@ import { Cpu, Download, FileInput, KeyRound, MoreHorizontal, Pencil, Plus, Refre
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Flag, ProtoBadge, transportLabel } from '@/components/shared'
-import { Badge, Button, Card, CodeBlock, Confirm, Dialog, Empty, Field, Input, Menu, MenuContent, MenuItem, MenuSep, MenuTrigger, PageHeader, Select, Skeleton, StatusDot, Switch, Textarea, Tip } from '@/components/ui'
-import { del, get, patch, post, type Endpoint, type Group, type Server } from '@/lib/api'
+import { Badge, Button, Card, CodeBlock, Confirm, Dialog, Empty, ErrorState, Field, Input, Menu, MenuContent, MenuItem, MenuSep, MenuTrigger, PageHeader, Select, Skeleton, StatusDot, Switch, Textarea, Tip } from '@/components/ui'
+import { del, get, patch, post, type AgentConfigPreview, type Endpoint, type Group, type ImportPreview, type RotateSecretResult, type Server } from '@/lib/api'
 import { ago, bytes, cn, duration } from '@/lib/format'
-import { useQuery } from '@/lib/hooks'
+import { usePageTitle, useQuery } from '@/lib/hooks'
 import { useT } from '@/lib/i18n'
 
 const REGIONS = ['US', 'HK', 'SG', 'JP', 'TW', 'KR', 'GB', 'DE', 'NL', 'CA', 'AU']
+const SS_METHODS = [
+  '2022-blake3-aes-128-gcm',
+  '2022-blake3-aes-256-gcm',
+  '2022-blake3-chacha20-poly1305',
+  'aes-256-gcm',
+  'aes-128-gcm',
+  'chacha20-ietf-poly1305',
+]
 
 function ServerDialog({ open, onOpenChange, server, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; server?: Server | null; onDone: () => void }) {
   const { t } = useT()
-  const [f, setF] = useState<any>({})
+  const [f, setF] = useState<Record<string, any>>({})
   const [created, setCreated] = useState<Server | null>(null)
   const [busy, setBusy] = useState(false)
   const v = { name: '', kind: 'agent', address: '', region: '', provider: '', note: '', ...server, ...f }
-  const set = (k: string, val: any) => setF((p: any) => ({ ...p, [k]: val }))
+  const set = (k: string, val: any) => setF((p) => ({ ...p, [k]: val }))
   const close = (o: boolean) => { if (!o) { setF({}); setCreated(null) } onOpenChange(o) }
   const save = async () => {
     setBusy(true)
     try {
       if (server) {
-        await patch(`servers/${server.id}`, f)
+        if (Object.keys(f).length > 0) await patch(`servers/${server.id}`, f)
         toast.success(t('已保存', 'Saved'))
         close(false)
       } else {
-        const s = await post<Server>('servers', v)
+        const s = await post<Server>('servers', {
+          name: v.name.trim(),
+          kind: v.kind,
+          address: v.address.trim(),
+          region: v.region,
+          provider: v.provider.trim(),
+          note: v.note.trim(),
+        })
         if (s.agent_secret) setCreated(s)
-        else close(false)
+        else {
+          toast.success(t('已创建', 'Created'))
+          close(false)
+        }
       }
       onDone()
-    } catch (e: any) { toast.error(e.message) } finally { setBusy(false) }
+    } catch (e: any) { toast.error(e?.message || t('保存失败', 'Save failed')) } finally { setBusy(false) }
   }
   if (created) {
     return (
@@ -60,7 +78,7 @@ nodehub-agent check -c /etc/nodehub-agent/config.json`}</CodeBlock>
   return (
     <Dialog open={open} onOpenChange={close} title={server ? t('编辑服务器', 'Edit server') : t('添加服务器', 'Add server')}
       desc={t('一台 VPS 对应一个服务器，Agent 负责同步用户和上报流量', 'One server per VPS — its agent syncs users and reports traffic')}
-      footer={<><Button variant="ghost" onClick={() => close(false)}>{t('取消', 'Cancel')}</Button><Button variant="primary" loading={busy} onClick={save} disabled={!v.name}>{server ? t('保存', 'Save') : t('创建', 'Create')}</Button></>}>
+      footer={<><Button variant="ghost" onClick={() => close(false)}>{t('取消', 'Cancel')}</Button><Button variant="primary" loading={busy} onClick={save} disabled={!v.name.trim()}>{server ? t('保存', 'Save') : t('创建', 'Create')}</Button></>}>
       <div className="grid grid-cols-2 gap-3">
         <Field label={t('名称', 'Name')} className="col-span-2"><Input value={v.name} onChange={(e) => set('name', e.target.value)} placeholder="VMISS 洛杉矶" /></Field>
         <Field label={t('公网地址', 'Public address')} hint={t('分享链接里的域名/IP，可被端点覆盖', 'Domain/IP used in links; endpoints may override')} className="col-span-2"><Input value={v.address} onChange={(e) => set('address', e.target.value)} placeholder="la.example.com" /></Field>
@@ -82,66 +100,214 @@ nodehub-agent check -c /etc/nodehub-agent/config.json`}</CodeBlock>
   )
 }
 
-const EP_DEFAULT: Partial<Endpoint> = { protocol: 'vless', transport: 'ws', security: 'tls', port: 443, fingerprint: 'chrome', managed: true, enabled: true }
+const EP_DEFAULT = {
+  protocol: 'vless',
+  transport: 'ws',
+  security: 'tls',
+  port: 443,
+  host: '',
+  sni: '',
+  path: '',
+  ws_host: '',
+  service_name: '',
+  alpn: '',
+  fingerprint: 'chrome',
+  flow: '',
+  reality_pbk: '',
+  reality_sid: '',
+  reality_spx: '',
+  allow_insecure: false,
+  obfs: '',
+  obfs_password: '',
+  hop_ports: '',
+  up_mbps: 0,
+  down_mbps: 0,
+  ss_method: 'aes-256-gcm',
+  xray_tag: '',
+  static_secret: '',
+  name: '',
+  enabled: true,
+}
 
 function EndpointDialog({ open, onOpenChange, server, ep, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; server: Server | null; ep: Endpoint | null; onDone: () => void }) {
   const { t } = useT()
-  const [f, setF] = useState<any>({})
+  const [f, setF] = useState<Record<string, any>>({})
   const [busy, setBusy] = useState(false)
-  const v: any = { ...EP_DEFAULT, ...ep, ...f }
-  const set = (k: string, val: any) => setF((p: any) => ({ ...p, [k]: val }))
+  const isStaticServer = server?.kind === 'static'
+  const v: Record<string, any> = {
+    ...EP_DEFAULT,
+    managed: !isStaticServer,
+    ...ep,
+    ...f,
+  }
+  const set = (k: string, val: any) => setF((p) => ({ ...p, [k]: val }))
   const close = (o: boolean) => { if (!o) setF({}); onOpenChange(o) }
   const hy = v.protocol === 'hysteria2'
+  const ss = v.protocol === 'ss'
+  const xrayProto = !hy && !ss
+  const portNum = Number(v.port)
+  const portValid = Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535
+
   const save = async () => {
+    if (!portValid) {
+      toast.error(t('端口必须在 1–65535 之间', 'Port must be between 1 and 65535'))
+      return
+    }
     setBusy(true)
     try {
-      if (ep) await patch(`endpoints/${ep.id}`, f)
-      else await post('endpoints', { ...v, server_id: server!.id })
+      if (ep) {
+        const body: Record<string, any> = { ...f }
+        if (body.port !== undefined) body.port = portNum
+        if (body.up_mbps !== undefined) body.up_mbps = Math.max(0, Number(body.up_mbps) || 0)
+        if (body.down_mbps !== undefined) body.down_mbps = Math.max(0, Number(body.down_mbps) || 0)
+        if (isStaticServer) body.managed = false
+        if (body.static_secret === '') delete body.static_secret
+        if (body.obfs_password === '') delete body.obfs_password
+        if (Object.keys(body).length > 0) await patch(`endpoints/${ep.id}`, body)
+      } else {
+        const body: Record<string, any> = {
+          server_id: server!.id,
+          name: v.name || '',
+          protocol: v.protocol,
+          port: portNum,
+          host: v.host || '',
+          managed: isStaticServer ? false : Boolean(v.managed),
+          enabled: Boolean(v.enabled),
+        }
+        if (isStaticServer || !body.managed) {
+          body.static_secret = v.static_secret || ''
+        }
+        if (ss) {
+          body.transport = 'tcp'
+          body.security = 'none'
+          body.ss_method = v.ss_method || 'aes-256-gcm'
+          if (!isStaticServer && v.xray_tag) body.xray_tag = v.xray_tag
+        } else if (hy) {
+          body.transport = 'tcp'
+          body.security = 'tls'
+          body.sni = v.sni || ''
+          body.hop_ports = v.hop_ports || ''
+          body.obfs = v.obfs || ''
+          if (v.obfs && v.obfs_password) body.obfs_password = v.obfs_password
+          body.up_mbps = Math.max(0, Number(v.up_mbps) || 0)
+          body.down_mbps = Math.max(0, Number(v.down_mbps) || 0)
+          body.allow_insecure = Boolean(v.allow_insecure)
+        } else {
+          body.transport = v.transport || 'tcp'
+          body.security = v.security || 'tls'
+          body.sni = v.sni || ''
+          body.fingerprint = v.fingerprint || 'chrome'
+          body.alpn = v.alpn || ''
+          body.allow_insecure = Boolean(v.allow_insecure)
+          if (['ws', 'httpupgrade', 'xhttp'].includes(body.transport)) {
+            body.path = v.path || ''
+            body.ws_host = v.ws_host || ''
+          }
+          if (body.transport === 'grpc') body.service_name = v.service_name || ''
+          if (body.security === 'reality') {
+            body.reality_pbk = v.reality_pbk || ''
+            body.reality_sid = v.reality_sid || ''
+            if (v.protocol === 'vless') body.flow = v.flow || ''
+          }
+          if (!isStaticServer && v.xray_tag) body.xray_tag = v.xray_tag
+        }
+        await post('endpoints', body)
+      }
       toast.success(t('已保存', 'Saved'))
       close(false)
       onDone()
-    } catch (e: any) { toast.error(e.message) } finally { setBusy(false) }
+    } catch (e: any) { toast.error(e?.message || t('保存失败', 'Save failed')) } finally { setBusy(false) }
   }
+
   return (
     <Dialog open={open} onOpenChange={close} wide title={ep ? t('编辑端点', 'Edit endpoint') : t('添加端点', 'Add endpoint')} desc={server?.name}
-      footer={<><Button variant="ghost" onClick={() => close(false)}>{t('取消', 'Cancel')}</Button><Button variant="primary" loading={busy} onClick={save}>{t('保存', 'Save')}</Button></>}>
+      footer={<><Button variant="ghost" onClick={() => close(false)}>{t('取消', 'Cancel')}</Button><Button variant="primary" loading={busy} onClick={save} disabled={!portValid}>{t('保存', 'Save')}</Button></>}>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Field label={t('协议', 'Protocol')}>
-          <Select value={v.protocol} disabled={!!ep} onChange={(e) => set('protocol', e.target.value)}>
-            <option value="vless">VLESS</option><option value="vmess">VMess</option><option value="trojan">Trojan</option><option value="hysteria2">Hysteria2</option><option value="ss">Shadowsocks</option>
+          <Select value={v.protocol} disabled={!!ep} onChange={(e) => {
+            const p = e.target.value
+            setF((prev) => ({
+              ...prev,
+              protocol: p,
+              ...(p === 'ss' ? { transport: 'tcp', security: 'none', ss_method: prev.ss_method || 'aes-256-gcm' } : {}),
+            }))
+          }}>
+            <option value="vless">VLESS</option>
+            <option value="vmess">VMess</option>
+            <option value="trojan">Trojan</option>
+            <option value="hysteria2">Hysteria2</option>
+            <option value="ss">Shadowsocks</option>
           </Select>
         </Field>
-        {!hy && <Field label={t('传输', 'Transport')}><Select value={v.transport} onChange={(e) => set('transport', e.target.value)}><option value="tcp">TCP</option><option value="ws">WebSocket</option><option value="grpc">gRPC</option><option value="httpupgrade">HTTPUpgrade</option><option value="xhttp">XHTTP</option></Select></Field>}
-        {!hy && <Field label={t('安全', 'Security')}><Select value={v.security} onChange={(e) => set('security', e.target.value)}><option value="tls">TLS</option><option value="reality">Reality</option><option value="none">None</option></Select></Field>}
-        <Field label={t('端口', 'Port')}><Input type="number" value={v.port} onChange={(e) => set('port', Number(e.target.value))} /></Field>
-        <Field label="SNI" className="col-span-2"><Input value={v.sni} onChange={(e) => set('sni', e.target.value)} placeholder={v.security === 'reality' ? 'www.microsoft.com' : 'hk.example.com'} /></Field>
-        <Field label={t('连接地址（可选）', 'Host override')} className="col-span-2"><Input value={v.host} onChange={(e) => set('host', e.target.value)} placeholder={server?.address || ''} /></Field>
-        {['ws', 'httpupgrade', 'xhttp'].includes(v.transport) && !hy && <>
-          <Field label="Path" className="col-span-2"><Input value={v.path} onChange={(e) => set('path', e.target.value)} placeholder="/vl" /></Field>
-          <Field label="Host header" className="col-span-2"><Input value={v.ws_host} onChange={(e) => set('ws_host', e.target.value)} /></Field>
-        </>}
-        {v.transport === 'grpc' && !hy && <Field label="serviceName" className="col-span-2"><Input value={v.service_name} onChange={(e) => set('service_name', e.target.value)} /></Field>}
-        {v.security === 'reality' && !hy && <>
-          <Field label={t('Reality 公钥', 'Reality public key')} className="col-span-2"><Input className="font-mono" value={v.reality_pbk} onChange={(e) => set('reality_pbk', e.target.value)} /></Field>
-          <Field label="Short ID"><Input className="font-mono" value={v.reality_sid} onChange={(e) => set('reality_sid', e.target.value)} /></Field>
-          <Field label="Flow"><Select value={v.flow} onChange={(e) => set('flow', e.target.value)}><option value="">—</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></Select></Field>
-        </>}
-        {hy && <>
-          <Field label={t('端口跳跃', 'Port hopping')}><Input value={v.hop_ports} onChange={(e) => set('hop_ports', e.target.value)} placeholder="20000-30000" /></Field>
-          <Field label="Obfs"><Select value={v.obfs} onChange={(e) => set('obfs', e.target.value)}><option value="">—</option><option value="salamander">salamander</option></Select></Field>
-          {v.obfs && <Field label={t('混淆密码', 'Obfs password')} className="col-span-2"><Input value={v.obfs_password ?? ''} onChange={(e) => set('obfs_password', e.target.value)} /></Field>}
-          <Field label={t('上行 Mbps', 'Up Mbps')}><Input type="number" value={v.up_mbps} onChange={(e) => set('up_mbps', Number(e.target.value))} /></Field>
-          <Field label={t('下行 Mbps', 'Down Mbps')}><Input type="number" value={v.down_mbps} onChange={(e) => set('down_mbps', Number(e.target.value))} /></Field>
-        </>}
-        <Field label="Fingerprint"><Select value={v.fingerprint} onChange={(e) => set('fingerprint', e.target.value)}>{['chrome', 'firefox', 'safari', 'edge', 'ios', 'random'].map((x) => <option key={x}>{x}</option>)}</Select></Field>
-        <Field label="ALPN"><Input value={v.alpn} onChange={(e) => set('alpn', e.target.value)} placeholder="h2,http/1.1" /></Field>
-        <Field label={t('显示名称（可选）', 'Display name')} className="col-span-2"><Input value={v.name} onChange={(e) => set('name', e.target.value)} placeholder={t('自动生成', 'auto')} /></Field>
-        {server?.kind === 'agent' ? (
-          !hy && <Field label={t('Xray 入站 tag', 'Xray inbound tag')} hint={t('必须与 Xray 配置中的 inbound tag 一致', 'Must match the inbound tag in the Xray config')} className="col-span-2"><Input className="font-mono" value={v.xray_tag} onChange={(e) => set('xray_tag', e.target.value)} /></Field>
-        ) : (
-          <Field label={t('共享 UUID / 密码', 'Shared UUID / password')} className="col-span-2"><Input className="font-mono" value={v.static_secret ?? ''} onChange={(e) => { set('static_secret', e.target.value); set('managed', false) }} /></Field>
+        {xrayProto && (
+          <Field label={t('传输', 'Transport')}>
+            <Select value={v.transport} onChange={(e) => set('transport', e.target.value)}>
+              <option value="tcp">TCP</option><option value="ws">WebSocket</option><option value="grpc">gRPC</option><option value="httpupgrade">HTTPUpgrade</option><option value="xhttp">XHTTP</option>
+            </Select>
+          </Field>
         )}
-        <label className="col-span-2 flex items-center gap-2.5 pt-5 text-[13px] sm:col-span-4"><Switch checked={!!v.allow_insecure} onChange={(x) => set('allow_insecure', x)} />{t('允许不安全证书 (skip-cert-verify)', 'Allow insecure certificate')}</label>
+        {xrayProto && (
+          <Field label={t('安全', 'Security')}>
+            <Select value={v.security} onChange={(e) => set('security', e.target.value)}>
+              <option value="tls">TLS</option><option value="reality">Reality</option><option value="none">None</option>
+            </Select>
+          </Field>
+        )}
+        {ss && (
+          <Field label={t('加密方式', 'Cipher')} className="col-span-2">
+            <Select value={v.ss_method || 'aes-256-gcm'} onChange={(e) => set('ss_method', e.target.value)}>
+              {SS_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+            </Select>
+          </Field>
+        )}
+        <Field label={t('端口', 'Port')}><Input type="number" min={1} max={65535} value={v.port ?? ''} onChange={(e) => set('port', e.target.value)} /></Field>
+        {!ss && <Field label="SNI" className="col-span-2"><Input value={v.sni ?? ''} onChange={(e) => set('sni', e.target.value)} placeholder={v.security === 'reality' ? 'www.microsoft.com' : 'hk.example.com'} /></Field>}
+        <Field label={t('连接地址（可选）', 'Host override')} className="col-span-2"><Input value={v.host ?? ''} onChange={(e) => set('host', e.target.value)} placeholder={server?.address || ''} /></Field>
+        {xrayProto && ['ws', 'httpupgrade', 'xhttp'].includes(v.transport) && (
+          <>
+            <Field label="Path" className="col-span-2"><Input value={v.path ?? ''} onChange={(e) => set('path', e.target.value)} placeholder="/vl" /></Field>
+            <Field label="Host header" className="col-span-2"><Input value={v.ws_host ?? ''} onChange={(e) => set('ws_host', e.target.value)} /></Field>
+          </>
+        )}
+        {xrayProto && v.transport === 'grpc' && <Field label="serviceName" className="col-span-2"><Input value={v.service_name ?? ''} onChange={(e) => set('service_name', e.target.value)} /></Field>}
+        {xrayProto && v.security === 'reality' && (
+          <>
+            <Field label={t('Reality 公钥', 'Reality public key')} className="col-span-2"><Input className="font-mono" value={v.reality_pbk ?? ''} onChange={(e) => set('reality_pbk', e.target.value)} /></Field>
+            <Field label="Short ID"><Input className="font-mono" value={v.reality_sid ?? ''} onChange={(e) => set('reality_sid', e.target.value)} /></Field>
+            {v.protocol === 'vless' && (
+              <Field label="Flow"><Select value={v.flow ?? ''} onChange={(e) => set('flow', e.target.value)}><option value="">—</option><option value="xtls-rprx-vision">xtls-rprx-vision</option></Select></Field>
+            )}
+          </>
+        )}
+        {hy && (
+          <>
+            <Field label={t('端口跳跃', 'Port hopping')}><Input value={v.hop_ports ?? ''} onChange={(e) => set('hop_ports', e.target.value)} placeholder="20000-30000" /></Field>
+            <Field label="Obfs"><Select value={v.obfs ?? ''} onChange={(e) => set('obfs', e.target.value)}><option value="">—</option><option value="salamander">salamander</option></Select></Field>
+            {v.obfs && <Field label={t('混淆密码', 'Obfs password')} className="col-span-2"><Input value={v.obfs_password ?? ''} onChange={(e) => set('obfs_password', e.target.value)} placeholder={ep ? t('留空保持不变', 'Leave blank to keep') : ''} /></Field>}
+            <Field label={t('上行 Mbps', 'Up Mbps')}><Input type="number" min={0} value={v.up_mbps ?? 0} onChange={(e) => set('up_mbps', e.target.value)} /></Field>
+            <Field label={t('下行 Mbps', 'Down Mbps')}><Input type="number" min={0} value={v.down_mbps ?? 0} onChange={(e) => set('down_mbps', e.target.value)} /></Field>
+          </>
+        )}
+        {xrayProto && v.security !== 'none' && (
+          <>
+            <Field label="Fingerprint"><Select value={v.fingerprint || 'chrome'} onChange={(e) => set('fingerprint', e.target.value)}>{['chrome', 'firefox', 'safari', 'edge', 'ios', 'random'].map((x) => <option key={x}>{x}</option>)}</Select></Field>
+            <Field label="ALPN"><Input value={v.alpn ?? ''} onChange={(e) => set('alpn', e.target.value)} placeholder="h2,http/1.1" /></Field>
+          </>
+        )}
+        <Field label={t('显示名称（可选）', 'Display name')} className="col-span-2"><Input value={v.name ?? ''} onChange={(e) => set('name', e.target.value)} placeholder={t('自动生成', 'auto')} /></Field>
+        {server?.kind === 'agent' ? (
+          !hy && <Field label={t('Xray 入站 tag', 'Xray inbound tag')} hint={t('必须与 Xray 配置中的 inbound tag 一致', 'Must match the inbound tag in the Xray config')} className="col-span-2"><Input className="font-mono" value={v.xray_tag ?? ''} onChange={(e) => set('xray_tag', e.target.value)} /></Field>
+        ) : (
+          <Field label={t('共享 UUID / 密码', 'Shared UUID / password')} className="col-span-2">
+            <Input className="font-mono" value={v.static_secret ?? ''} placeholder={ep?.has_static_secret ? t('已设置，留空保持不变', 'Set — leave blank to keep') : ''} onChange={(e) => set('static_secret', e.target.value)} />
+          </Field>
+        )}
+        {(!ss && (hy || v.security === 'tls')) && (
+          <label className="col-span-2 flex cursor-pointer items-center gap-2.5 pt-2 text-[13px] sm:col-span-4">
+            <Switch checked={!!v.allow_insecure} onChange={(x) => set('allow_insecure', x)} />
+            {t('允许不安全证书 (skip-cert-verify)', 'Allow insecure certificate')}
+          </label>
+        )}
       </div>
     </Dialog>
   )
@@ -152,18 +318,18 @@ function ImportDialog({ open, onOpenChange, groups, onDone }: { open: boolean; o
   const [text, setText] = useState('')
   const [name, setName] = useState('')
   const [gids, setGids] = useState<number[]>([])
-  const [preview, setPreview] = useState<any>(null)
+  const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [busy, setBusy] = useState(false)
   const run = async (commit: boolean) => {
     setBusy(true)
     try {
-      if (!commit) setPreview(await post('import/preview', { text }))
+      if (!commit) setPreview(await post<ImportPreview>('import/preview', { text }))
       else {
-        const r = await post<any>('import', { text, server_name: name || t('导入节点', 'Imported'), group_ids: gids })
+        const r = await post<{ created: number }>('import', { text, server_name: name || t('导入节点', 'Imported'), group_ids: gids })
         toast.success(t(`已导入 ${r.created} 个节点`, `Imported ${r.created} nodes`))
-        setText(''); setPreview(null); onOpenChange(false); onDone()
+        setText(''); setName(''); setGids([]); setPreview(null); onOpenChange(false); onDone()
       }
-    } catch (e: any) { toast.error(e.message) } finally { setBusy(false) }
+    } catch (e: any) { toast.error(e?.message || t('导入失败', 'Import failed')) } finally { setBusy(false) }
   }
   return (
     <Dialog open={open} onOpenChange={onOpenChange} wide title={t('静态导入节点', 'Import static nodes')}
@@ -173,20 +339,21 @@ function ImportDialog({ open, onOpenChange, groups, onDone }: { open: boolean; o
         <Button variant="primary" loading={busy && !!preview} onClick={() => run(true)} disabled={!preview?.nodes?.length}>{t('导入', 'Import')} {preview?.nodes?.length ? `(${preview.nodes.length})` : ''}</Button></>}>
       <div className="space-y-3">
         <Textarea rows={7} className="font-mono text-[12px]" value={text} onChange={(e) => { setText(e.target.value); setPreview(null) }} placeholder={'vless://uuid@host:443?type=ws&security=tls&path=%2Fvl#HK\nhy2://password@host:443?sni=host#HK-Hy2\n\n# 或者 Clash YAML:\nproxies:\n  - {name: SG, type: trojan, server: sg.example.com, port: 443, password: xxx}'} />
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t('归入服务器名称', 'Static server name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('导入节点', 'Imported')} /></Field>
-          <Field label={t('加入分组', 'Add to groups')}>
+          <Field as="div" label={t('加入分组', 'Add to groups')}>
             <div className="flex min-h-9 flex-wrap gap-1.5 rounded-lg border border-line p-1.5">
               {groups.map((g) => (
-                <button key={g.id} onClick={() => setGids((p) => p.includes(g.id) ? p.filter((x) => x !== g.id) : [...p, g.id])}
-                  className={cn('h-6 rounded-md px-2 text-[12px] font-medium transition-colors', gids.includes(g.id) ? 'bg-accent text-white' : 'bg-elev text-muted hover:text-fg')}>{g.name}</button>
+                <button key={g.id} type="button" onClick={() => setGids((p) => p.includes(g.id) ? p.filter((x) => x !== g.id) : [...p, g.id])}
+                  className={cn('h-6 rounded-[5px] px-2 text-[12px] font-medium transition-colors', gids.includes(g.id) ? 'bg-cta text-cta-fg' : 'bg-elev text-muted hover:text-fg')}>{g.name}</button>
               ))}
+              {!groups.length && <span className="px-1 text-[12px] text-subtle">{t('暂无分组', 'No groups')}</span>}
             </div>
           </Field>
         </div>
         {preview && (
           <div className="overflow-hidden rounded-lg border border-line">
-            {preview.nodes.map((n: any, i: number) => (
+            {preview.nodes.map((n, i) => (
               <div key={i} className="flex items-center gap-3 border-b border-line px-3 py-2 last:border-0">
                 <ProtoBadge protocol={n.type} />
                 <span className="min-w-0 flex-1 truncate font-medium">{n.name || '—'}</span>
@@ -194,7 +361,7 @@ function ImportDialog({ open, onOpenChange, groups, onDone }: { open: boolean; o
                 {n.region && <Badge>{n.region}</Badge>}
               </div>
             ))}
-            {preview.errors.map((e: string, i: number) => <div key={`e${i}`} className="bg-bad/5 px-3 py-1.5 font-mono text-[11.5px] text-bad">{e}</div>)}
+            {preview.errors.map((e, i) => <div key={`e${i}`} className="bg-bad/5 px-3 py-1.5 font-mono text-[11.5px] text-bad">{e}</div>)}
           </div>
         )}
       </div>
@@ -202,13 +369,68 @@ function ImportDialog({ open, onOpenChange, groups, onDone }: { open: boolean; o
   )
 }
 
+function redactAgentConfig(cfg: AgentConfigPreview) {
+  const mask = (s: string) => (s.length > 4 ? `${s.slice(0, 4)}…` : '****')
+  return {
+    ...cfg,
+    xray: cfg.xray
+      ? {
+        ...cfg.xray,
+        inbounds: (cfg.xray.inbounds ?? []).map((ib) => ({
+          ...ib,
+          clients: (ib.clients ?? []).map((c) => ({
+            ...c,
+            ...(c.id ? { id: mask(c.id) } : {}),
+            ...(c.password ? { password: mask(c.password) } : {}),
+          })),
+        })),
+      }
+      : undefined,
+    hysteria2: cfg.hysteria2
+      ? { users: Object.fromEntries(Object.entries(cfg.hysteria2.users ?? {}).map(([k, val]) => [mask(k), val])) }
+      : undefined,
+  }
+}
+
 function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Server; groups: Group[]; onEdit: () => void; onReload: () => void; onAddEp: () => void; onEditEp: (e: Endpoint) => void }) {
   const { t } = useT()
-  const [confirm, setConfirm] = useState<null | 'server' | Endpoint>(null)
-  const [secret, setSecret] = useState<any>(null)
-  const [preview, setPreview] = useState<any>(null)
+  const [confirm, setConfirm] = useState<null | 'server' | 'rotate' | Endpoint>(null)
+  const [secret, setSecret] = useState<RotateSecretResult | null>(null)
+  const [preview, setPreview] = useState<AgentConfigPreview | null>(null)
+  const [togglingEp, setTogglingEp] = useState<number | null>(null)
   const sys = s.system || {}
   const groupName = (id: number) => groups.find((g) => g.id === id)?.name
+
+  const loadPreview = async () => {
+    try {
+      setPreview(await get<AgentConfigPreview>(`servers/${s.id}/agent-config`))
+    } catch (e: any) {
+      toast.error(e?.message || t('获取配置预览失败', 'Failed to load agent config'))
+    }
+  }
+
+  const toggleServer = async () => {
+    try {
+      await patch(`servers/${s.id}`, { enabled: !s.enabled })
+      toast.success(s.enabled ? t('已停用服务器', 'Server disabled') : t('已启用服务器', 'Server enabled'))
+      onReload()
+    } catch (e: any) {
+      toast.error(e?.message || t('操作失败', 'Action failed'))
+    }
+  }
+
+  const toggleEndpoint = async (e: Endpoint, next: boolean) => {
+    setTogglingEp(e.id)
+    try {
+      await patch(`endpoints/${e.id}`, { enabled: next })
+      onReload()
+    } catch (err: any) {
+      toast.error(err?.message || t('更新端点状态失败', 'Failed to update endpoint'))
+    } finally {
+      setTogglingEp(null)
+    }
+  }
+
   return (
     <Card className="overflow-hidden">
       <div className="flex flex-wrap items-center gap-4 px-5 py-4">
@@ -233,44 +455,47 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
             {[['Xray', s.xray_version], ['Hysteria', s.hy2_version], ['Agent', s.agent_version]].map(([k, val]) => (
               <div key={k} className="text-right"><div className="text-[11px] text-subtle">{k}</div><div className="font-mono text-[12.5px]">{val || '—'}</div></div>
             ))}
-            <div className="h-8 w-px bg-line" />
+            <div className="h-7 w-px bg-line" />
             <div className="text-right"><div className="text-[11px] text-subtle">{t('总流量', 'Total')}</div><div className="tabular text-[13px] font-medium">{bytes(s.total_up + s.total_down)}</div></div>
           </div>
         )}
         <div className="flex items-center gap-1">
           <Button size="sm" variant="outline" onClick={onAddEp}><Plus className="h-3.5 w-3.5" />{t('端点', 'Endpoint')}</Button>
           <Menu>
-            <MenuTrigger asChild><Button size="icon-sm" variant="ghost"><MoreHorizontal className="h-4 w-4" /></Button></MenuTrigger>
+            <MenuTrigger asChild><Button size="icon-sm" variant="ghost" aria-label={t('更多操作', 'More actions')}><MoreHorizontal className="h-4 w-4" /></Button></MenuTrigger>
             <MenuContent>
               <MenuItem icon={<Pencil />} onSelect={onEdit}>{t('编辑', 'Edit')}</MenuItem>
-              {s.kind === 'agent' && <>
-                <MenuItem icon={<Terminal />} onSelect={async () => setPreview(await get(`servers/${s.id}/agent-config`))}>{t('预览 Agent 配置', 'Preview agent config')}</MenuItem>
-                <MenuItem icon={<KeyRound />} onSelect={async () => setSecret(await post(`servers/${s.id}/rotate-secret`))}>{t('重置密钥 / 安装命令', 'Rotate secret / install cmd')}</MenuItem>
-              </>}
-              <MenuItem icon={<RefreshCcw />} onSelect={async () => { await patch(`servers/${s.id}`, { enabled: !s.enabled }); onReload() }}>{s.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}</MenuItem>
+              {s.kind === 'agent' && (
+                <>
+                  <MenuItem icon={<Terminal />} onSelect={loadPreview}>{t('预览 Agent 配置', 'Preview agent config')}</MenuItem>
+                  <MenuItem icon={<KeyRound />} onSelect={() => setConfirm('rotate')}>{t('重置密钥 / 安装命令', 'Rotate secret / install cmd')}</MenuItem>
+                </>
+              )}
+              <MenuItem icon={<RefreshCcw />} onSelect={toggleServer}>{s.enabled ? t('停用', 'Disable') : t('启用', 'Enable')}</MenuItem>
               <MenuSep />
               <MenuItem icon={<Trash2 />} danger onSelect={() => setConfirm('server')}>{t('删除服务器', 'Delete server')}</MenuItem>
             </MenuContent>
           </Menu>
         </div>
       </div>
-      {s.kind === 'agent' && sys.load && (
-        <div className="flex flex-wrap gap-x-6 gap-y-1 border-t border-line bg-elev/30 px-5 py-2 text-[12px] text-muted">
-          <span className="flex items-center gap-1.5"><Cpu className="h-3.5 w-3.5 text-subtle" />{t('负载', 'Load')} <span className="tabular text-fg">{(sys.load as number[]).map((x) => x.toFixed(2)).join(' · ')}</span></span>
-          {sys.uptime && <span>{t('运行', 'Uptime')} <span className="text-fg">{duration(sys.uptime)}</span></span>}
+      {s.kind === 'agent' && Array.isArray(sys.load) && sys.load.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-line bg-elev/35 px-5 py-2 text-[12px] text-muted">
+          <span className="flex items-center gap-1.5"><Cpu className="h-3.5 w-3.5 text-subtle" />{t('负载', 'Load')} <span className="tabular font-mono text-fg">{sys.load.map((x) => Number(x).toFixed(2)).join(' · ')}</span></span>
+          {sys.uptime != null && <span>{t('运行', 'Uptime')} <span className="text-fg">{duration(sys.uptime)}</span></span>}
           {sys.os && <span>{sys.os} · {sys.arch}</span>}
-          <span>xray.service <span className={sys.xray_running ? 'text-ok' : 'text-bad'}>●</span></span>
-          <span>hysteria-server <span className={sys.hy2_running ? 'text-ok' : 'text-bad'}>●</span></span>
+          <span>xray.service <span className={!s.online ? 'text-subtle' : sys.xray_running ? 'text-ok' : 'text-bad'}>●</span></span>
+          <span>hysteria-server <span className={!s.online ? 'text-subtle' : sys.hy2_running ? 'text-ok' : 'text-bad'}>●</span></span>
+          {!s.online && <span className="text-[11px] text-subtle">({t('上次心跳缓存', 'last heartbeat')})</span>}
         </div>
       )}
       <div className="overflow-x-auto border-t border-line">
         <table className="w-full min-w-[760px] table-fixed text-[13px]">
-          <colgroup><col className="w-[19%]" /><col className="w-[15%]" /><col className="w-[11%]" /><col className="w-[23%]" /><col className="w-[16%]" /><col className="w-[8%]" /><col className="w-[8%]" /></colgroup>
-          <thead><tr className="text-left text-[11.5px] font-medium text-subtle">
+          <colgroup><col className="w-[19%]" /><col className="w-[15%]" /><col className="w-[11%]" /><col className="w-[22%]" /><col className="w-[15%]" /><col className="w-[8%]" /><col className="w-[10%]" /></colgroup>
+          <thead><tr className="text-left text-[11px] font-medium uppercase tracking-[0.04em] text-subtle">
             <th className="px-5 py-2 font-medium">{t('协议', 'Protocol')}</th><th className="px-3 py-2 font-medium">{t('传输', 'Transport')}</th>
             <th className="px-3 py-2 font-medium">{t('端口', 'Port')}</th><th className="px-3 py-2 font-medium">SNI / Path</th>
             <th className="px-3 py-2 font-medium">{t('分组', 'Groups')}</th><th className="px-3 py-2 font-medium">{t('模式', 'Mode')}</th>
-            <th className="w-[90px] px-3 py-2 text-right font-medium">{t('启用', 'On')}</th></tr></thead>
+            <th className="px-3 py-2 text-right font-medium">{t('启用', 'On')}</th></tr></thead>
           <tbody>
             {s.endpoints.map((e) => (
               <tr key={e.id} className="group border-t border-line/70 transition-colors hover:bg-elev/40">
@@ -278,15 +503,15 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
                 <td className="px-3 py-2.5 text-muted">{transportLabel(e)}{e.flow && <span className="ml-1 text-[11px] text-subtle">vision</span>}</td>
                 <td className="tabular px-3 py-2.5 font-mono text-[12.5px]">{e.port}{e.hop_ports && <span className="text-subtle">, {e.hop_ports}</span>}</td>
                 <td className="max-w-[240px] truncate px-3 py-2.5 font-mono text-[12px] text-muted">{e.sni || e.host || '—'}{e.path && <span className="text-subtle"> {e.path}</span>}</td>
-                <td className="px-3 py-2.5"><div className="flex gap-1 overflow-hidden">{e.group_ids.slice(0, 2).map((g) => <Badge key={g}>{groupName(g)}</Badge>)}{e.group_ids.length > 2 && <Tip content={e.group_ids.slice(2).map(groupName).join(" · ")}><span><Badge>+{e.group_ids.length - 2}</Badge></span></Tip>}{!e.group_ids.length && <span className="text-subtle">—</span>}</div></td>
+                <td className="px-3 py-2.5"><div className="flex gap-1 overflow-hidden">{e.group_ids.slice(0, 2).map((g) => <Badge key={g}>{groupName(g)}</Badge>)}{e.group_ids.length > 2 && <Tip content={e.group_ids.slice(2).map(groupName).join(' · ')}><span><Badge>+{e.group_ids.length - 2}</Badge></span></Tip>}{!e.group_ids.length && <span className="text-subtle">—</span>}</div></td>
                 <td className="px-3 py-2.5">{e.managed ? <Tip content={t('每个用户独立凭据，由 Agent 同步', 'Per-user credentials synced by the agent')}><span><Badge tone="accent">{t('托管', 'Managed')}</Badge></span></Tip> : <Badge tone="info">{t('静态', 'Static')}</Badge>}</td>
                 <td className="px-3 py-2.5">
                   <div className="flex items-center justify-end gap-1">
-                    <span className="flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                      <Button size="icon-sm" variant="ghost" onClick={() => onEditEp(e)}><Pencil className="h-3.5 w-3.5" /></Button>
-                      <Button size="icon-sm" variant="ghost" onClick={() => setConfirm(e)}><Trash2 className="h-3.5 w-3.5" /></Button>
+                    <span className="flex gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                      <Button size="icon-sm" variant="ghost" aria-label={t('编辑端点', 'Edit endpoint')} onClick={() => onEditEp(e)}><Pencil className="h-3.5 w-3.5" /></Button>
+                      <Button size="icon-sm" variant="ghost" aria-label={t('删除端点', 'Delete endpoint')} onClick={() => setConfirm(e)}><Trash2 className="h-3.5 w-3.5" /></Button>
                     </span>
-                    <Switch checked={e.enabled} onChange={async (x) => { await patch(`endpoints/${e.id}`, { enabled: x }); onReload() }} />
+                    <Switch checked={e.enabled} disabled={togglingEp === e.id} aria-label={t('切换端点状态', 'Toggle endpoint')} onChange={(x) => toggleEndpoint(e, x)} />
                   </div>
                 </td>
               </tr>
@@ -295,13 +520,43 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
           </tbody>
         </table>
       </div>
-      <Confirm open={!!confirm} onOpenChange={(o) => !o && setConfirm(null)} title={confirm === 'server' ? t(`删除服务器「${s.name}」？`, `Delete server “${s.name}”?`) : t('删除此端点？', 'Delete this endpoint?')}
-        onConfirm={async () => { if (confirm === 'server') await del(`servers/${s.id}`); else if (confirm) await del(`endpoints/${(confirm as Endpoint).id}`); toast.success(t('已删除', 'Deleted')); onReload() }} />
+      <Confirm
+        open={!!confirm}
+        onOpenChange={(o) => !o && setConfirm(null)}
+        title={
+          confirm === 'server'
+            ? t(`删除服务器「${s.name}」？`, `Delete server “${s.name}”?`)
+            : confirm === 'rotate'
+              ? t(`重置「${s.name}」的 Agent 密钥？`, `Rotate agent secret for “${s.name}”?`)
+              : t('删除此端点？', 'Delete this endpoint?')
+        }
+        message={
+          confirm === 'rotate'
+            ? t('旧密钥将立即失效，VPS 上的 Agent 在更新密钥或重新运行安装命令前会停止上报与同步。', 'The current secret will stop working immediately until updated on the VPS.')
+            : undefined
+        }
+        confirmText={confirm === 'rotate' ? t('重置密钥', 'Rotate secret') : undefined}
+        onConfirm={async () => {
+          if (confirm === 'server') {
+            await del(`servers/${s.id}`)
+            toast.success(t('已删除', 'Deleted'))
+            onReload()
+          } else if (confirm === 'rotate') {
+            const res = await post<RotateSecretResult>(`servers/${s.id}/rotate-secret`)
+            setSecret(res)
+            toast.success(t('已生成新密钥', 'New secret issued'))
+          } else if (confirm) {
+            await del(`endpoints/${confirm.id}`)
+            toast.success(t('已删除', 'Deleted'))
+            onReload()
+          }
+        }}
+      />
       <Dialog open={!!secret} onOpenChange={(o) => !o && setSecret(null)} wide title={t('新的 Agent 密钥', 'New agent secret')} desc={t('旧密钥已失效。重新运行安装命令，或更新 /etc/nodehub-agent/config.json 中的 secret。', 'Old secret revoked. Re-run the installer or update `secret` in /etc/nodehub-agent/config.json.')}>
         {secret && <div className="space-y-3"><CodeBlock>{secret.install}</CodeBlock><CodeBlock>{secret.agent_secret}</CodeBlock></div>}
       </Dialog>
-      <Dialog open={!!preview} onOpenChange={(o) => !o && setPreview(null)} wide title={t('Agent 将应用的配置', 'Config the agent will apply')} desc={`revision ${preview?.revision ?? ''}`}>
-        {preview && <CodeBlock>{JSON.stringify({ ...preview, hysteria2: { users: Object.fromEntries(Object.entries(preview.hysteria2.users).map(([k, v]) => [k.slice(0, 4) + '…', v])) } }, null, 2)}</CodeBlock>}
+      <Dialog open={!!preview} onOpenChange={(o) => !o && setPreview(null)} wide title={t('Agent 将应用的配置（凭据已脱敏）', 'Config the agent will apply (credentials redacted)')} desc={`revision ${preview?.revision ?? ''}`}>
+        {preview && <CodeBlock>{JSON.stringify(redactAgentConfig(preview), null, 2)}</CodeBlock>}
       </Dialog>
     </Card>
   )
@@ -309,8 +564,9 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
 
 export default function Nodes() {
   const { t } = useT()
-  const servers = useQuery(() => get<Server[]>('servers'), [], { interval: 30000 })
-  const groups = useQuery(() => get<Group[]>('groups'), [])
+  usePageTitle(t('节点', 'Nodes'))
+  const servers = useQuery((sig) => get<Server[]>('servers', undefined, sig), [], { interval: 30000 })
+  const groups = useQuery((sig) => get<Group[]>('groups', undefined, sig), [])
   const [srvDlg, setSrvDlg] = useState<{ open: boolean; server?: Server | null }>({ open: false })
   const [epDlg, setEpDlg] = useState<{ open: boolean; server: Server | null; ep: Endpoint | null }>({ open: false, server: null, ep: null })
   const [imp, setImp] = useState(false)
@@ -320,10 +576,11 @@ export default function Nodes() {
       <PageHeader title={t('节点', 'Nodes')} desc={t('服务器（VPS）与其入站端点。Agent 托管的端点为每个用户生成独立凭据。', 'Servers and their inbound endpoints. Agent-managed endpoints get per-user credentials.')}
         actions={<>
           <Button variant="outline" onClick={() => setImp(true)}><FileInput className="h-4 w-4" />{t('导入节点', 'Import')}</Button>
-          <Button variant="outline" onClick={() => window.open('/agent/install.sh', '_blank')}><Download className="h-4 w-4" />install.sh</Button>
+          <Button variant="outline" onClick={() => window.open('/agent/install.sh', '_blank', 'noopener,noreferrer')}><Download className="h-4 w-4" />install.sh</Button>
           <Button variant="primary" onClick={() => setSrvDlg({ open: true })}><Plus className="h-4 w-4" />{t('添加服务器', 'Add server')}</Button>
         </>} />
       <div className="space-y-3">
+        {servers.error && !servers.data && <Card><ErrorState error={servers.error} onRetry={reload} /></Card>}
         {servers.data?.map((s) => (
           <ServerCard key={s.id} s={s} groups={groups.data ?? []} onReload={reload} onEdit={() => setSrvDlg({ open: true, server: s })}
             onAddEp={() => setEpDlg({ open: true, server: s, ep: null })} onEditEp={(ep) => setEpDlg({ open: true, server: s, ep })} />
@@ -337,4 +594,3 @@ export default function Nodes() {
     </>
   )
 }
-

@@ -18,12 +18,29 @@ export function bytesParts(n: number): [string, string] {
 }
 
 export function pct(used: number, total: number): number {
-  if (!total) return 0
-  return Math.min(100, (used / total) * 100)
+  if (!total || total <= 0) return 0
+  return Math.max(0, Math.min(100, (used / total) * 100))
 }
 
 export function parseDate(s: string | null | undefined): Date | null {
-  return s ? new Date(s) : null
+  if (!s) return null
+  const d = new Date(s)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+export function toLocalDateInput(s: string | null | undefined): string {
+  const d = parseDate(s)
+  if (!d) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export function localDateOffset(days: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() + days)
+  return toLocalDateInput(d.toISOString())
 }
 
 export function ago(s: string | null | undefined): string {
@@ -55,24 +72,44 @@ export function daysLeft(s: string | null | undefined): number | null {
 
 export function duration(sec: number): string {
   const zh = getLang() === 'zh'
-  const d = Math.floor(sec / 86400)
-  const h = Math.floor((sec % 86400) / 3600)
+  const safe = Math.max(0, Math.floor(sec || 0))
+  const d = Math.floor(safe / 86400)
+  const h = Math.floor((safe % 86400) / 3600)
   return zh ? `${d} 天 ${h} 小时` : `${d}d ${h}h`
 }
 
-export async function copy(text: string) {
+export async function copy(text: string): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(text)
-  } catch {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch { /* fallback below */ }
+  try {
     const ta = document.createElement('textarea')
     ta.value = text
+    ta.readOnly = true
+    ta.style.position = 'fixed'
+    ta.style.top = '-9999px'
+    ta.style.left = '-9999px'
+    ta.style.opacity = '0'
     document.body.appendChild(ta)
     ta.select()
-    document.execCommand('copy')
+    const ok = document.execCommand('copy')
     ta.remove()
+    return ok
+  } catch {
+    return false
   }
 }
 
 export const GROUP_COLORS: Record<string, string> = {
-  violet: '#8b5cf6', emerald: '#10b981', amber: '#f59e0b', sky: '#0ea5e9', rose: '#f43f5e', slate: '#64748b', cyan: '#06b6d4', lime: '#84cc16',
+  violet: '#6366f1',
+  emerald: '#15803d',
+  amber: '#d97706',
+  sky: '#2563eb',
+  rose: '#e11d48',
+  slate: '#64748b',
+  cyan: '#0d9488',
+  lime: '#65a30d',
 }

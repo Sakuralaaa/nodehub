@@ -139,7 +139,7 @@ class UserIn(BaseModel):
 
 
 class UserPatch(BaseModel):
-    username: str | None = Field(None, min_length=1, max_length=64)
+    username: str | None = Field(None, min_length=1, max_length=64, pattern=r"^[\w.\-@\u4e00-\u9fff]+$")
     note: str | None = None
     enabled: bool | None = None
     group_ids: list[int] | None = None

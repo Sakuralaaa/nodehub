@@ -1,58 +1,98 @@
 import * as TooltipP from '@radix-ui/react-tooltip'
-import { StrictMode, useEffect, useState, type ReactNode } from 'react'
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import Layout from './components/Layout'
 import './index.css'
-import { get } from './lib/api'
-import { LangProvider, useTheme } from './lib/i18n'
-import Audit from './pages/Audit'
-import Dashboard from './pages/Dashboard'
-import Groups from './pages/Groups'
-import Login from './pages/Login'
-import Nodes from './pages/Nodes'
-import SettingsPage from './pages/Settings'
-import SubPage from './pages/SubPage'
-import Tokens from './pages/Tokens'
-import Users from './pages/Users'
+import { get, type AuthMe } from './lib/api'
+import { LangProvider, ThemeProvider, useTheme } from './lib/i18n'
 
-function Guard({ children }: { children: ReactNode }) {
-  const [ok, setOk] = useState<boolean | null>(null)
+const Login = lazy(() => import('./pages/Login'))
+const SubPage = lazy(() => import('./pages/SubPage'))
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Nodes = lazy(() => import('./pages/Nodes'))
+const Groups = lazy(() => import('./pages/Groups'))
+const Users = lazy(() => import('./pages/Users'))
+const Tokens = lazy(() => import('./pages/Tokens'))
+const Audit = lazy(() => import('./pages/Audit'))
+const SettingsPage = lazy(() => import('./pages/Settings'))
+
+function RouteFallback() {
+  return (
+    <div className="grid min-h-[240px] place-items-center">
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-line border-t-fg" />
+    </div>
+  )
+}
+
+function Guard() {
+  const [me, setMe] = useState<AuthMe | null | undefined>(undefined)
   const loc = useLocation()
   useEffect(() => {
-    get('auth/me').then(() => setOk(true)).catch(() => setOk(false))
+    const ac = new AbortController()
+    get<AuthMe>('auth/me', undefined, ac.signal)
+      .then(setMe)
+      .catch((e: any) => {
+        if (e?.name !== 'AbortError') setMe(null)
+      })
+    return () => ac.abort()
   }, [])
-  if (ok === null) return <div className="min-h-screen" />
-  if (!ok) return <Navigate to="/login" state={{ from: loc.pathname }} replace />
-  return <Layout>{children}</Layout>
+
+  if (me === undefined) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-bg">
+        <div className="h-5 w-5 animate-spin rounded-full border-2 border-line border-t-fg" />
+      </div>
+    )
+  }
+  if (!me) return <Navigate to="/login" state={{ from: loc.pathname + loc.search }} replace />
+  return (
+    <Layout actor={me.actor}>
+      <Suspense fallback={<RouteFallback />}>
+        <Outlet />
+      </Suspense>
+    </Layout>
+  )
 }
 
 function ThemedToaster() {
-  const [theme] = useTheme()
-  return <Toaster theme={theme} position="bottom-right" toastOptions={{ className: '!rounded-xl !border-line !bg-panel !text-fg !shadow-pop !text-[13px]' }} />
+  const [, , resolved] = useTheme()
+  return (
+    <Toaster
+      theme={resolved}
+      position="bottom-right"
+      toastOptions={{ className: '!rounded-xl !border-line !bg-panel !text-fg !shadow-pop !text-[13px]' }}
+    />
+  )
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <LangProvider>
-      <TooltipP.Provider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/login" element={<Login />} />
-            <Route path="/s/:token" element={<SubPage />} />
-            <Route path="/" element={<Guard><Dashboard /></Guard>} />
-            <Route path="/nodes" element={<Guard><Nodes /></Guard>} />
-            <Route path="/groups" element={<Guard><Groups /></Guard>} />
-            <Route path="/users" element={<Guard><Users /></Guard>} />
-            <Route path="/tokens" element={<Guard><Tokens /></Guard>} />
-            <Route path="/audit" element={<Guard><Audit /></Guard>} />
-            <Route path="/settings" element={<Guard><SettingsPage /></Guard>} />
-            <Route path="*" element={<Navigate to="/" />} />
-          </Routes>
-        </BrowserRouter>
-        <ThemedToaster />
-      </TooltipP.Provider>
-    </LangProvider>
+    <ThemeProvider>
+      <LangProvider>
+        <TooltipP.Provider>
+          <BrowserRouter>
+            <Suspense fallback={<div className="grid min-h-screen place-items-center bg-bg"><div className="h-5 w-5 animate-spin rounded-full border-2 border-line border-t-fg" /></div>}>
+              <Routes>
+                <Route path="/login" element={<Login />} />
+                <Route path="/s/:token" element={<SubPage />} />
+                <Route element={<Guard />}>
+                  <Route path="/" element={<Dashboard />} />
+                  <Route path="/nodes" element={<Nodes />} />
+                  <Route path="/groups" element={<Groups />} />
+                  <Route path="/users" element={<Users />} />
+                  <Route path="/tokens" element={<Tokens />} />
+                  <Route path="/audit" element={<Audit />} />
+                  <Route path="/settings" element={<SettingsPage />} />
+                </Route>
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </BrowserRouter>
+          <ThemedToaster />
+        </TooltipP.Provider>
+      </LangProvider>
+    </ThemeProvider>
   </StrictMode>,
 )
