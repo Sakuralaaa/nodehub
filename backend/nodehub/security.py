@@ -170,8 +170,12 @@ login_limiter = LoginLimiter()
 
 def client_ip(request: Request) -> str:
     # Trust X-Forwarded-For only from a local reverse proxy (Caddy in the compose network).
+    # Use the rightmost IP appended by the trusted proxy rather than the leftmost entry,
+    # which an untrusted client could spoof to bypass login rate limits.
     peer = request.client.host if request.client else ""
     xff = request.headers.get("x-forwarded-for")
     if xff and (peer.startswith(("127.", "172.", "10.", "192.168.")) or peer in ("::1", "testclient")):
-        return xff.split(",")[0].strip()
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
     return peer

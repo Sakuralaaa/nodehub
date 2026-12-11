@@ -189,3 +189,30 @@ def test_server_quota_enforcement_and_isolation(admin):
     assert admin.get(f"/api/v1/servers/{vmiss['id']}").json()["limited"] is False
     assert len(admin.get("/api/agent/v1/config", headers=hv).json()["xray"]["inbounds"][0]["clients"]) == 1
     assert len(admin.get(f"/api/v1/users/{u['id']}/links").json()) == 2
+
+
+def test_docs_disabled_by_default_and_robots_txt(client):
+    assert client.get("/api/docs").status_code == 404
+    assert client.get("/api/redoc").status_code == 404
+    assert client.get("/api/openapi.json").status_code == 404
+    r = client.get("/robots.txt")
+    assert r.status_code == 200
+    assert "text/plain" in r.headers["content-type"]
+    assert "Disallow: /" in r.text
+
+
+def test_login_rate_limit_ignores_spoofed_xff_leftmost(client):
+    # Attacker tries spoofing leftmost X-Forwarded-For while real proxy appends rightmost peer IP
+    for i in range(5):
+        r = client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": "bad"},
+            headers={"x-forwarded-for": f"10.99.0.{i}, 198.51.100.77"},
+        )
+        assert r.status_code == 401
+    r = client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "test-admin-pw"},
+        headers={"x-forwarded-for": "10.99.0.250, 198.51.100.77"},
+    )
+    assert r.status_code == 429

@@ -34,6 +34,7 @@ class Settings:
     static_dir: Path = field(default_factory=lambda: Path(_env("STATIC_DIR", "./static")).resolve())
     retention_days: int = field(default_factory=lambda: int(_env("RETENTION_DAYS", "120")))
     disable_scheduler: bool = field(default_factory=lambda: _bool(_env("DISABLE_SCHEDULER", "false")))
+    enable_docs: bool = field(default_factory=lambda: _bool(_env("ENABLE_DOCS", "false")))
 
     def __post_init__(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)

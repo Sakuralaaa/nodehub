@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 
@@ -90,9 +90,9 @@ app = FastAPI(
         "or the admin session cookie (+ `X-CSRF-Token` header for mutations)."
     ),
     lifespan=lifespan,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url="/api/docs" if settings.enable_docs else None,
+    redoc_url="/api/redoc" if settings.enable_docs else None,
+    openapi_url="/api/openapi.json" if settings.enable_docs else None,
 )
 
 
@@ -121,6 +121,11 @@ def healthz():
     return {"ok": True}
 
 
+@app.get("/robots.txt", include_in_schema=False)
+def robots_txt():
+    return PlainTextResponse("User-agent: *\nDisallow: /\n")
+
+
 # ---------------------------------------------------------------- SPA
 STATIC = settings.static_dir
 if (STATIC / "assets").exists():
@@ -143,7 +148,9 @@ def spa(full_path: str):
 def run() -> None:  # entry point: `nodehub-server`
     import uvicorn
 
-    uvicorn.run("nodehub.main:app", host="0.0.0.0", port=8000, proxy_headers=True, forwarded_allow_ips="*")
+    # Keep proxy_headers=False so request.client.host remains the genuine TCP peer;
+    # nodehub.security.client_ip() extracts the rightmost X-Forwarded-For only from local proxies.
+    uvicorn.run("nodehub.main:app", host="0.0.0.0", port=8000, proxy_headers=False)
 
 
 if __name__ == "__main__":
