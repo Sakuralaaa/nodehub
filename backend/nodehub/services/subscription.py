@@ -222,13 +222,8 @@ def spec_to_clash(s: dict) -> dict:
 
 G_SELECT = "🚀 节点选择"
 G_AUTO = "♻️ 自动选择"
+G_GOOGLE = "🔍 Google"
 G_AI = "🤖 AI 服务"
-G_STREAM = "📺 流媒体"
-G_TG = "📲 Telegram"
-G_MS = "Ⓜ️ 微软服务"
-G_APPLE = "🍎 苹果服务"
-G_DIRECT = "🎯 全球直连"
-G_FINAL = "🐟 漏网之鱼"
 
 CLASH_RULES = [
     "GEOSITE,private,DIRECT",
@@ -238,21 +233,13 @@ CLASH_RULES = [
     f"GEOSITE,anthropic,{G_AI}",
     f"GEOSITE,google-gemini,{G_AI}",
     f"DOMAIN-SUFFIX,perplexity.ai,{G_AI}",
-    f"GEOSITE,youtube,{G_STREAM}",
-    f"GEOSITE,netflix,{G_STREAM}",
-    f"GEOSITE,disney,{G_STREAM}",
-    f"GEOSITE,telegram,{G_TG}",
-    f"GEOIP,telegram,{G_TG},no-resolve",
-    f"GEOSITE,github,{G_SELECT}",
-    f"GEOSITE,google,{G_SELECT}",
-    f"GEOSITE,microsoft@cn,{G_DIRECT}",
-    f"GEOSITE,microsoft,{G_MS}",
-    f"GEOSITE,apple@cn,{G_DIRECT}",
-    f"GEOSITE,apple,{G_APPLE}",
-    f"GEOSITE,geolocation-!cn,{G_SELECT}",
-    f"GEOSITE,cn,{G_DIRECT}",
-    f"GEOIP,CN,{G_DIRECT}",
-    f"MATCH,{G_FINAL}",
+    f"GEOSITE,youtube,{G_GOOGLE}",
+    f"GEOSITE,google,{G_GOOGLE}",
+    "GEOSITE,microsoft@cn,DIRECT",
+    "GEOSITE,apple@cn,DIRECT",
+    "GEOSITE,cn,DIRECT",
+    "GEOIP,CN,DIRECT",
+    f"MATCH,{G_SELECT}",
 ]
 
 
@@ -269,30 +256,19 @@ def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
     proxies = [spec_to_clash(s) for s in specs]
     visible_specs = [s for s in specs if not s.get("_relay_only")]
     names = [s["name"] for s in visible_specs] or ["DIRECT"]
-    regions = region_groups(visible_specs)
-    region_names = list(regions.keys())
 
     def url_test(name: str, members: list[str]) -> dict:
         return {"name": name, "type": "url-test", "proxies": members, "url": TEST_URL,
                 "interval": 300, "tolerance": 50, "lazy": True}
 
+    # AI: prefer non-HK nodes (OpenAI/Anthropic/Gemini block HK)
+    ai_nodes = [s["name"] for s in visible_specs if s.get("_region") not in ("HK", "CN")] or names
     groups: list[dict] = [
-        {"name": G_SELECT, "type": "select", "proxies": [G_AUTO, *region_names, *names, "DIRECT"]},
+        {"name": G_SELECT, "type": "select", "proxies": [G_AUTO, *names, "DIRECT"]},
+        {"name": G_GOOGLE, "type": "select", "proxies": [G_SELECT, *names]},
+        {"name": G_AI, "type": "select", "proxies": [*ai_nodes, G_SELECT]},
         url_test(G_AUTO, names),
     ]
-    # AI: prefer non-HK regions (OpenAI/Anthropic block HK)
-    ai_regions = [r for r in region_names if "香港" not in r]
-    ai_nodes = [s["name"] for s in visible_specs if s.get("_region") not in ("HK", "CN")] or names
-    groups += [
-        {"name": G_AI, "type": "select", "proxies": [*ai_regions, *ai_nodes, G_SELECT]},
-        {"name": G_STREAM, "type": "select", "proxies": [G_SELECT, *region_names, *names]},
-        {"name": G_TG, "type": "select", "proxies": [G_SELECT, *region_names, *names]},
-        {"name": G_MS, "type": "select", "proxies": ["DIRECT", G_SELECT, *region_names]},
-        {"name": G_APPLE, "type": "select", "proxies": ["DIRECT", G_SELECT, *region_names]},
-        {"name": G_DIRECT, "type": "select", "proxies": ["DIRECT", G_SELECT]},
-        {"name": G_FINAL, "type": "select", "proxies": [G_SELECT, "DIRECT", *region_names]},
-    ]
-    groups += [url_test(r, members) for r, members in regions.items()]
 
     doc = OrderedDict()
     doc["mixed-port"] = 7890
@@ -395,12 +371,10 @@ def render_singbox(specs: list[dict]) -> str:
     outs = [spec_to_singbox(s) for s in specs]
     visible_specs = [s for s in specs if not s.get("_relay_only")]
     names = [s["name"] for s in visible_specs]
-    regions = region_groups(visible_specs)
+    ai_nodes = [s["name"] for s in visible_specs if s.get("_region") not in ("HK", "CN")] or names
     rs = lambda tag, kind: {"type": "remote", "tag": tag, "format": "binary",  # noqa: E731
                             "url": f"{RULESET_BASE}/{kind}/{tag.split('-', 1)[1]}.srs",
                             "download_detour": G_SELECT}
-    region_outbounds = [{"type": "urltest", "tag": r, "outbounds": m, "url": TEST_URL, "interval": "5m",
-                         "tolerance": 50} for r, m in regions.items()]
     cfg = {
         "log": {"level": "warn", "timestamp": True},
         "dns": {
@@ -418,13 +392,12 @@ def render_singbox(specs: list[dict]) -> str:
             {"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890},
         ],
         "outbounds": [
-            {"type": "selector", "tag": G_SELECT, "outbounds": [G_AUTO, *regions.keys(), *names, "direct"],
+            {"type": "selector", "tag": G_SELECT, "outbounds": [G_AUTO, *names, "direct"],
              "default": G_AUTO},
+            {"type": "selector", "tag": G_GOOGLE, "outbounds": [G_SELECT, *names]},
+            {"type": "selector", "tag": G_AI, "outbounds": [*ai_nodes, G_SELECT]},
             {"type": "urltest", "tag": G_AUTO, "outbounds": names or ["direct"], "url": TEST_URL,
              "interval": "5m", "tolerance": 50},
-            {"type": "selector", "tag": G_AI,
-             "outbounds": [*[r for r in regions if "香港" not in r], G_SELECT]},
-            *region_outbounds,
             *outs,
             {"type": "direct", "tag": "direct"},
         ],
@@ -434,12 +407,13 @@ def render_singbox(specs: list[dict]) -> str:
                 {"protocol": "dns", "action": "hijack-dns"},
                 {"ip_is_private": True, "outbound": "direct"},
                 {"rule_set": ["geosite-category-ads-all"], "action": "reject"},
-                {"rule_set": ["geosite-openai", "geosite-anthropic"], "outbound": G_AI},
-                {"rule_set": ["geosite-geolocation-!cn"], "outbound": G_SELECT},
+                {"rule_set": ["geosite-openai", "geosite-anthropic", "geosite-google-gemini"], "outbound": G_AI},
+                {"rule_set": ["geosite-youtube", "geosite-google"], "outbound": G_GOOGLE},
                 {"rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct"},
             ],
             "rule_set": [rs("geosite-category-ads-all", "geosite"), rs("geosite-openai", "geosite"),
-                         rs("geosite-anthropic", "geosite"), rs("geosite-geolocation-!cn", "geosite"),
+                         rs("geosite-anthropic", "geosite"), rs("geosite-google-gemini", "geosite"),
+                         rs("geosite-youtube", "geosite"), rs("geosite-google", "geosite"),
                          rs("geosite-cn", "geosite"), rs("geoip-cn", "geoip")],
             "final": G_SELECT,
             "auto_detect_interface": True,

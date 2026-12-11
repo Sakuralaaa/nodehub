@@ -71,7 +71,8 @@ def test_clash_output_and_headers(admin):
         for m in g["proxies"]:
             assert m in valid, (g["name"], m)
     assert any(g["type"] == "url-test" for g in doc["proxy-groups"])
-    assert any("美国" in g for g in group_names) and any("香港" in g for g in group_names)
+    assert group_names == {"🚀 节点选择", "🔍 Google", "🤖 AI 服务", "♻️ 自动选择"}
+    assert "GEOSITE,cn,DIRECT" in doc["rules"] and "MATCH,🚀 节点选择" in doc["rules"]
     # every rule target must be a group or builtin
     for rule in doc["rules"]:
         parts = rule.split(",")
@@ -330,4 +331,5 @@ def test_proxy_chaining_shared_entry_and_db_migration(admin, tmp_path):
     assert landing_p["dialer-proxy"] == entry_p["name"]
     groups = {gr["name"]: gr["proxies"] for gr in doc["proxy-groups"]}
     assert entry_p["name"] in groups["♻️ 自动选择"] and landing_p["name"] in groups["♻️ 自动选择"]
-    assert any("香港" in gn for gn in groups) and any("美国" in gn for gn in groups)
+    assert entry_p["name"] in groups["🔍 Google"] and landing_p["name"] in groups["🤖 AI 服务"]
+    assert entry_p["name"] not in groups["🤖 AI 服务"]  # HK entry excluded from AI group
