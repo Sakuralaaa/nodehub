@@ -6,7 +6,7 @@ import uuid as uuidlib
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from ..db import get_db
@@ -34,8 +34,12 @@ def _get(db: Session, model, oid: int):  # noqa: ANN001
 # ============================================================ servers
 @router.get("/servers", tags=["servers"], summary="List servers (VPS) with status")
 def list_servers(db: Session = Depends(get_db), _=Depends(require_read)):
-    rows = db.scalars(select(Server).options(selectinload(Server.endpoints).selectinload(Endpoint.groups))
-                      .order_by(Server.sort_order, Server.id))
+    rows = db.scalars(
+        select(Server).options(
+            selectinload(Server.endpoints).selectinload(Endpoint.groups),
+            selectinload(Server.endpoints).selectinload(Endpoint.dialer_proxy).selectinload(Endpoint.server),
+        ).order_by(Server.sort_order, Server.id)
+    )
     return [server_out(s, with_endpoints=True) for s in rows]
 
 
@@ -104,6 +108,10 @@ def reset_server_traffic(sid: int, request: Request, db: Session = Depends(get_d
 @router.delete("/servers/{sid}", tags=["servers"])
 def delete_server(sid: int, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
     s = _get(db, Server, sid)
+    ep_ids = [e.id for e in s.endpoints]
+    if ep_ids:
+        db.execute(update(Endpoint).where(Endpoint.dialer_proxy_endpoint_id.in_(ep_ids))
+                   .values(dialer_proxy_endpoint_id=None))
     db.delete(s)
     audit(db, request, "server.delete", f"server:{sid}", {"name": s.name})
     db.commit()
@@ -132,7 +140,11 @@ def preview_agent_config(sid: int, db: Session = Depends(get_db), _=Depends(requ
 # ============================================================ endpoints
 @router.get("/endpoints", tags=["endpoints"])
 def list_endpoints(server_id: int | None = None, db: Session = Depends(get_db), _=Depends(require_read)):
-    q = select(Endpoint).order_by(Endpoint.server_id, Endpoint.sort_order, Endpoint.id)
+    q = select(Endpoint).options(
+        selectinload(Endpoint.server),
+        selectinload(Endpoint.groups),
+        selectinload(Endpoint.dialer_proxy).selectinload(Endpoint.server),
+    ).order_by(Endpoint.server_id, Endpoint.sort_order, Endpoint.id)
     if server_id:
         q = q.where(Endpoint.server_id == server_id)
     return [endpoint_out(e) for e in db.scalars(q)]
@@ -146,7 +158,7 @@ def _to_naive_utc(dt: datetime | None) -> datetime | None:
     return dt
 
 
-def _validate_ep(e: Endpoint, srv: Server | None = None) -> None:
+def _validate_ep(e: Endpoint, srv: Server | None = None, db: Session | None = None) -> None:
     if srv is not None and srv.kind == "static":
         e.managed = False
     if e.protocol == "hysteria2":
@@ -157,13 +169,28 @@ def _validate_ep(e: Endpoint, srv: Server | None = None) -> None:
         raise HTTPException(422, "static (unmanaged) endpoints need static_secret (uuid/password)")
     if e.managed and e.protocol not in ("hysteria2",) and not e.xray_tag:
         e.xray_tag = f"nh-{e.protocol}-{e.transport}-{e.port}"
+    if e.dialer_proxy_endpoint_id is not None and db is not None:
+        if e.id is not None and e.dialer_proxy_endpoint_id == e.id:
+            raise HTTPException(422, "endpoint cannot use itself as dialer_proxy")
+        target = db.get(Endpoint, e.dialer_proxy_endpoint_id)
+        if target is None:
+            raise HTTPException(422, f"dialer_proxy_endpoint_id {e.dialer_proxy_endpoint_id} not found")
+        visited = {e.id} if e.id is not None else set()
+        cur: Endpoint | None = target
+        while cur is not None:
+            if cur.id in visited:
+                raise HTTPException(422, "dialer_proxy cycle detected")
+            visited.add(cur.id)
+            if len(visited) > 8:
+                raise HTTPException(422, "dialer_proxy chain too deep")
+            cur = db.get(Endpoint, cur.dialer_proxy_endpoint_id) if cur.dialer_proxy_endpoint_id else None
 
 
 @router.post("/endpoints", tags=["endpoints"], summary="Create an endpoint (inbound) on a server")
 def create_endpoint(body: EndpointIn, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
     srv = _get(db, Server, body.server_id)
     e = Endpoint(**body.model_dump())
-    _validate_ep(e, srv)
+    _validate_ep(e, srv, db)
     db.add(e)
     db.flush()
     audit(db, request, "endpoint.create", f"endpoint:{e.id}", body.model_dump())
@@ -178,15 +205,17 @@ def patch_endpoint(eid: int, body: EndpointPatch, request: Request, db: Session 
     e = _get(db, Endpoint, eid)
     for k, v in body.model_dump(exclude_unset=True).items():
         setattr(e, k, v)
-    _validate_ep(e, e.server)
+    _validate_ep(e, e.server, db)
     audit(db, request, "endpoint.update", f"endpoint:{eid}", body.model_dump(exclude_unset=True))
     db.commit()
+    db.refresh(e)
     return endpoint_out(e)
 
 
 @router.delete("/endpoints/{eid}", tags=["endpoints"])
 def delete_endpoint(eid: int, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
     e = _get(db, Endpoint, eid)
+    db.execute(update(Endpoint).where(Endpoint.dialer_proxy_endpoint_id == eid).values(dialer_proxy_endpoint_id=None))
     db.delete(e)
     audit(db, request, "endpoint.delete", f"endpoint:{eid}")
     db.commit()
@@ -467,7 +496,8 @@ def user_links(uid: int, db: Session = Depends(get_db), _=Depends(require_read))
     from ..services.subscription import user_specs
 
     u = _get(db, User, uid)
-    return [{"name": s["name"], "type": s["type"], "link": render_link(s)} for s in user_specs(u)]
+    return [{"name": s["name"], "type": s["type"], "dialer_proxy": s.get("dialer_proxy", ""),
+             "link": render_link(s)} for s in user_specs(u) if not s.get("_relay_only")]
 
 
 @router.get("/endpoints/{eid}/link", tags=["endpoints"], summary="Share link of a static endpoint")

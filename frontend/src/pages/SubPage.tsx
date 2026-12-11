@@ -186,7 +186,10 @@ export default function SubPage() {
                 {d.nodes.map((n, i) => (
                   <div key={i} className="flex items-center gap-3 px-5 py-2.5 sm:px-6">
                     <ProtoBadge protocol={n.type} />
-                    <span className="min-w-0 flex-1 truncate text-[13px]">{n.name}</span>
+                    <span className="min-w-0 flex-1 truncate text-[13px]">
+                      {n.name}
+                      {n.dialer_proxy && <span className="ml-2 inline-block rounded bg-elev px-1.5 py-0.5 text-[11px] text-subtle">{t('经', 'via')} {n.dialer_proxy}</span>}
+                    </span>
                     {n.link && <CopyButton text={n.link} variant="ghost" />}
                   </div>
                 ))}

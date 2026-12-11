@@ -74,6 +74,9 @@ class EndpointIn(BaseModel):
     static_secret: str = ""
     enabled: bool = True
     sort_order: int = 0
+    dialer_proxy_endpoint_id: int | None = Field(
+        None, description="Optional front-hop endpoint id for proxy chaining (Clash dialer-proxy / sing-box detour)"
+    )
 
 
 class EndpointPatch(BaseModel):
@@ -104,6 +107,9 @@ class EndpointPatch(BaseModel):
     static_secret: str | None = None
     enabled: bool | None = None
     sort_order: int | None = None
+    dialer_proxy_endpoint_id: int | None = Field(
+        None, description="Front-hop endpoint id for proxy chaining; pass null to clear back to direct"
+    )
 
 
 class ImportIn(BaseModel):

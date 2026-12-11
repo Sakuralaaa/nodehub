@@ -1,4 +1,4 @@
-import { Cpu, Download, FileInput, KeyRound, MoreHorizontal, Pencil, Plus, RefreshCcw, RotateCcw, Server as ServerIcon, Terminal, Trash2 } from 'lucide-react'
+import { Copy, Cpu, Download, FileInput, KeyRound, Link2, MoreHorizontal, Pencil, Plus, RefreshCcw, RotateCcw, Server as ServerIcon, Terminal, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Flag, ProtoBadge, transportLabel } from '@/components/shared'
@@ -185,9 +185,18 @@ const EP_DEFAULT = {
   static_secret: '',
   name: '',
   enabled: true,
+  dialer_proxy_endpoint_id: null as number | null,
 }
 
-function EndpointDialog({ open, onOpenChange, server, ep, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; server: Server | null; ep: Endpoint | null; onDone: () => void }) {
+function EndpointDialog({ open, onOpenChange, server, ep, seed, allServers, onDone }: {
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  server: Server | null
+  ep: Endpoint | null
+  seed?: Partial<Endpoint> | null
+  allServers: Server[]
+  onDone: () => void
+}) {
   const { t } = useT()
   const [f, setF] = useState<Record<string, any>>({})
   const [busy, setBusy] = useState(false)
@@ -195,6 +204,7 @@ function EndpointDialog({ open, onOpenChange, server, ep, onDone }: { open: bool
   const v: Record<string, any> = {
     ...EP_DEFAULT,
     managed: !isStaticServer,
+    ...(seed || {}),
     ...ep,
     ...f,
   }
@@ -205,6 +215,12 @@ function EndpointDialog({ open, onOpenChange, server, ep, onDone }: { open: bool
   const xrayProto = !hy && !ss
   const portNum = Number(v.port)
   const portValid = Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535
+  const dialerGroups = allServers
+    .map((srv) => ({
+      srv,
+      eps: srv.endpoints.filter((cand) => cand.id !== ep?.id),
+    }))
+    .filter((g) => g.eps.length > 0)
 
   const save = async () => {
     if (!portValid) {
@@ -218,6 +234,9 @@ function EndpointDialog({ open, onOpenChange, server, ep, onDone }: { open: bool
         if (body.port !== undefined) body.port = portNum
         if (body.up_mbps !== undefined) body.up_mbps = Math.max(0, Number(body.up_mbps) || 0)
         if (body.down_mbps !== undefined) body.down_mbps = Math.max(0, Number(body.down_mbps) || 0)
+        if (body.dialer_proxy_endpoint_id !== undefined) {
+          body.dialer_proxy_endpoint_id = body.dialer_proxy_endpoint_id ? Number(body.dialer_proxy_endpoint_id) : null
+        }
         if (isStaticServer) body.managed = false
         if (body.static_secret === '') delete body.static_secret
         if (body.obfs_password === '') delete body.obfs_password
@@ -231,6 +250,7 @@ function EndpointDialog({ open, onOpenChange, server, ep, onDone }: { open: bool
           host: v.host || '',
           managed: isStaticServer ? false : Boolean(v.managed),
           enabled: Boolean(v.enabled),
+          dialer_proxy_endpoint_id: v.dialer_proxy_endpoint_id ? Number(v.dialer_proxy_endpoint_id) : null,
         }
         if (isStaticServer || !body.managed) {
           body.static_secret = v.static_secret || ''
@@ -366,6 +386,27 @@ function EndpointDialog({ open, onOpenChange, server, ep, onDone }: { open: bool
             {t('允许不安全证书 (skip-cert-verify)', 'Allow insecure certificate')}
           </label>
         )}
+        <Field
+          label={t('前置代理 / 链式入口（可选）', 'Dialer proxy / Relay entry (optional)')}
+          hint={t('设置后，Clash (dialer-proxy) 与 sing-box (detour) 会先经该入口再转发到此落地端点；入口节点会自动放行对应用户', 'Clash (dialer-proxy) & sing-box (detour) dial this landing endpoint via the chosen entry; entry agents auto-authorize users')}
+          className="col-span-2 sm:col-span-4"
+        >
+          <Select
+            value={v.dialer_proxy_endpoint_id ? String(v.dialer_proxy_endpoint_id) : ''}
+            onChange={(e) => set('dialer_proxy_endpoint_id', e.target.value ? Number(e.target.value) : null)}
+          >
+            <option value="">{t('— 直连（不中转）', '— Direct (no relay)')}</option>
+            {dialerGroups.map(({ srv, eps }) => (
+              <optgroup key={srv.id} label={`${srv.flag ? `${srv.flag} ` : ''}${srv.name}`}>
+                {eps.map((cand) => (
+                  <option key={cand.id} value={String(cand.id)}>
+                    {cand.label} · {cand.protocol.toUpperCase()} :{cand.port}{cand.dialer_proxy_endpoint_id ? ` (${t('链式', 'chained')})` : ''}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </Select>
+        </Field>
       </div>
     </Dialog>
   )
@@ -450,7 +491,7 @@ function redactAgentConfig(cfg: AgentConfigPreview) {
   }
 }
 
-function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Server; groups: Group[]; onEdit: () => void; onReload: () => void; onAddEp: () => void; onEditEp: (e: Endpoint) => void }) {
+function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp, onCloneEp }: { s: Server; groups: Group[]; onEdit: () => void; onReload: () => void; onAddEp: () => void; onEditEp: (e: Endpoint) => void; onCloneEp: (e: Endpoint) => void }) {
   const { t } = useT()
   const [confirm, setConfirm] = useState<null | 'server' | 'rotate' | 'reset' | Endpoint>(null)
   const [secret, setSecret] = useState<RotateSecretResult | null>(null)
@@ -579,7 +620,15 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
           <tbody>
             {s.endpoints.map((e) => (
               <tr key={e.id} className="group border-t border-line/70 transition-colors hover:bg-elev/40">
-                <td className="px-5 py-2.5"><div className="flex items-center gap-2"><ProtoBadge protocol={e.protocol} /><span className="truncate text-muted">{e.name || ''}</span></div></td>
+                <td className="px-5 py-2.5">
+                  <div className="flex items-center gap-2"><ProtoBadge protocol={e.protocol} /><span className="truncate text-muted">{e.name || ''}</span></div>
+                  {e.dialer_proxy_endpoint_id && (
+                    <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-accent" title={e.dialer_proxy_name || `#${e.dialer_proxy_endpoint_id}`}>
+                      <Link2 className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{t('经', 'via')} {e.dialer_proxy_name || `#${e.dialer_proxy_endpoint_id}`}</span>
+                    </div>
+                  )}
+                </td>
                 <td className="px-3 py-2.5 text-muted">{transportLabel(e)}{e.flow && <span className="ml-1 text-[11px] text-subtle">vision</span>}</td>
                 <td className="tabular px-3 py-2.5 font-mono text-[12.5px]">{e.port}{e.hop_ports && <span className="text-subtle">, {e.hop_ports}</span>}</td>
                 <td className="max-w-[240px] truncate px-3 py-2.5 font-mono text-[12px] text-muted">{e.sni || e.host || '—'}{e.path && <span className="text-subtle"> {e.path}</span>}</td>
@@ -588,6 +637,7 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp }: { s: Ser
                 <td className="px-3 py-2.5">
                   <div className="flex items-center justify-end gap-1">
                     <span className="flex gap-0.5 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                      <Button size="icon-sm" variant="ghost" title={t('复制为新端点（可用于建链式落地）', 'Duplicate endpoint (e.g. for chained relay)')} aria-label={t('复制端点', 'Duplicate endpoint')} onClick={() => onCloneEp(e)}><Copy className="h-3.5 w-3.5" /></Button>
                       <Button size="icon-sm" variant="ghost" aria-label={t('编辑端点', 'Edit endpoint')} onClick={() => onEditEp(e)}><Pencil className="h-3.5 w-3.5" /></Button>
                       <Button size="icon-sm" variant="ghost" aria-label={t('删除端点', 'Delete endpoint')} onClick={() => setConfirm(e)}><Trash2 className="h-3.5 w-3.5" /></Button>
                     </span>
@@ -657,9 +707,18 @@ export default function Nodes() {
   const servers = useQuery((sig) => get<Server[]>('servers', undefined, sig), [], { interval: 30000 })
   const groups = useQuery((sig) => get<Group[]>('groups', undefined, sig), [])
   const [srvDlg, setSrvDlg] = useState<{ open: boolean; server?: Server | null }>({ open: false })
-  const [epDlg, setEpDlg] = useState<{ open: boolean; server: Server | null; ep: Endpoint | null }>({ open: false, server: null, ep: null })
+  const [epDlg, setEpDlg] = useState<{ open: boolean; server: Server | null; ep: Endpoint | null; seed?: Partial<Endpoint> | null }>({ open: false, server: null, ep: null, seed: null })
   const [imp, setImp] = useState(false)
   const reload = () => { servers.reload(); groups.reload() }
+  const cloneEndpoint = (s: Server, ep: Endpoint) => {
+    const { id: _id, group_ids: _g, server_name: _sn, label, has_static_secret: _hs, dialer_proxy_name: _dpn, ...rest } = ep
+    setEpDlg({
+      open: true,
+      server: s,
+      ep: null,
+      seed: { ...rest, name: `${label} · ${t('链式', 'Relay')}`, dialer_proxy_endpoint_id: null },
+    })
+  }
   return (
     <>
       <PageHeader title={t('节点', 'Nodes')} desc={t('服务器（VPS）与其入站端点。Agent 托管的端点为每个用户生成独立凭据。', 'Servers and their inbound endpoints. Agent-managed endpoints get per-user credentials.')}
@@ -672,13 +731,15 @@ export default function Nodes() {
         {servers.error && !servers.data && <Card><ErrorState error={servers.error} onRetry={reload} /></Card>}
         {servers.data?.map((s) => (
           <ServerCard key={s.id} s={s} groups={groups.data ?? []} onReload={reload} onEdit={() => setSrvDlg({ open: true, server: s })}
-            onAddEp={() => setEpDlg({ open: true, server: s, ep: null })} onEditEp={(ep) => setEpDlg({ open: true, server: s, ep })} />
+            onAddEp={() => setEpDlg({ open: true, server: s, ep: null, seed: null })}
+            onEditEp={(ep) => setEpDlg({ open: true, server: s, ep, seed: null })}
+            onCloneEp={(ep) => cloneEndpoint(s, ep)} />
         ))}
         {servers.loading && !servers.data && [0, 1].map((i) => <Skeleton key={i} className="h-48 rounded-xl" />)}
         {servers.data?.length === 0 && <Card><Empty icon={<ServerIcon />} title={t('还没有服务器', 'No servers yet')} desc={t('添加一台 VPS 并安装 Agent，或直接导入分享链接。', 'Add a VPS and install the agent, or import share links.')} action={<Button variant="primary" onClick={() => setSrvDlg({ open: true })}><Plus className="h-4 w-4" />{t('添加服务器', 'Add server')}</Button>} /></Card>}
       </div>
       <ServerDialog open={srvDlg.open} server={srvDlg.server} onOpenChange={(o) => setSrvDlg({ open: o, server: o ? srvDlg.server : null })} onDone={reload} />
-      <EndpointDialog open={epDlg.open} server={epDlg.server} ep={epDlg.ep} onOpenChange={(o) => setEpDlg((p) => ({ ...p, open: o }))} onDone={reload} />
+      <EndpointDialog open={epDlg.open} server={epDlg.server} ep={epDlg.ep} seed={epDlg.seed} allServers={servers.data ?? []} onOpenChange={(o) => setEpDlg((p) => ({ ...p, open: o }))} onDone={reload} />
       <ImportDialog open={imp} onOpenChange={setImp} groups={groups.data ?? []} onDone={reload} />
     </>
   )

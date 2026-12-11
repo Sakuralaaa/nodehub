@@ -43,23 +43,33 @@ def get_db() -> Iterator[Session]:
 def _migrate_schema(eng) -> None:  # noqa: ANN001
     """Lightweight idempotent column additions for existing SQLite/SQL databases."""
     insp = inspect(eng)
-    if "servers" not in insp.get_table_names():
-        return
-    cols = {c["name"] for c in insp.get_columns("servers")}
-    additions = [
-        ("quota_bytes", "BIGINT DEFAULT 0 NOT NULL"),
-        ("used_up", "BIGINT DEFAULT 0 NOT NULL"),
-        ("used_down", "BIGINT DEFAULT 0 NOT NULL"),
-        ("reset_strategy", "VARCHAR(16) DEFAULT 'none' NOT NULL"),
-        ("reset_day", "INTEGER DEFAULT 1 NOT NULL"),
-        ("last_reset_at", "DATETIME"),
-    ]
-    missing = [(name, ddl) for name, ddl in additions if name not in cols]
-    if not missing:
+    tables = set(insp.get_table_names())
+    table_additions = {
+        "servers": [
+            ("quota_bytes", "BIGINT DEFAULT 0 NOT NULL"),
+            ("used_up", "BIGINT DEFAULT 0 NOT NULL"),
+            ("used_down", "BIGINT DEFAULT 0 NOT NULL"),
+            ("reset_strategy", "VARCHAR(16) DEFAULT 'none' NOT NULL"),
+            ("reset_day", "INTEGER DEFAULT 1 NOT NULL"),
+            ("last_reset_at", "DATETIME"),
+        ],
+        "endpoints": [
+            ("dialer_proxy_endpoint_id", "INTEGER REFERENCES endpoints(id) ON DELETE SET NULL"),
+        ],
+    }
+    stmts: list[str] = []
+    for table, additions in table_additions.items():
+        if table not in tables:
+            continue
+        cols = {c["name"] for c in insp.get_columns(table)}
+        for name, ddl in additions:
+            if name not in cols:
+                stmts.append(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+    if not stmts:
         return
     with eng.begin() as conn:
-        for name, ddl in missing:
-            conn.execute(text(f"ALTER TABLE servers ADD COLUMN {name} {ddl}"))
+        for stmt in stmts:
+            conn.execute(text(stmt))
 
 
 def init_db() -> None:

@@ -90,9 +90,11 @@ TOOLS: list[Tool] = [
     Tool("list_endpoints", "List endpoints (inbounds), optionally for one server.", "GET", "/api/v1/endpoints",
          query={"server_id": {"type": "integer"}}, read_only=True),
     Tool("create_endpoint", "Create an endpoint. managed=true → per-user credentials synced by the agent "
-         "(needs xray_tag matching the inbound tag for Xray); managed=false → static_secret shared by all.",
+         "(needs xray_tag matching the inbound tag for Xray); managed=false → static_secret shared by all. "
+         "Optional dialer_proxy_endpoint_id chains traffic through another endpoint (Clash dialer-proxy / sing-box detour).",
          "POST", "/api/v1/endpoints", body=S.EndpointIn),
-    Tool("update_endpoint", "Update endpoint fields.", "PATCH", "/api/v1/endpoints/{endpoint_id}",
+    Tool("update_endpoint", "Update endpoint fields (set dialer_proxy_endpoint_id to chain through another endpoint, "
+         "or null to revert to direct).", "PATCH", "/api/v1/endpoints/{endpoint_id}",
          {"endpoint_id": EID}, body=S.EndpointPatch),
     Tool("delete_endpoint", "Delete an endpoint.", "DELETE", "/api/v1/endpoints/{endpoint_id}",
          {"endpoint_id": EID}, destructive=True),

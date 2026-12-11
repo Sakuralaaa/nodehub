@@ -172,3 +172,162 @@ def test_clash_validates_with_mihomo_if_available(admin, tmp_path):
     f.write_text(admin.get(f"/sub/{u['token']}?target=clash").text)
     r = subprocess.run([binp, "-d", str(tmp_path), "-f", str(f), "-t"], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_proxy_chaining_clash_singbox_and_agent_sync(admin):
+    hk = admin.post("/api/v1/servers", json={"name": "V6VPS 香港", "address": "hk-entry.example.com", "region": "HK"}).json()
+    us = admin.post("/api/v1/servers", json={"name": "Dedirock 洛杉矶", "address": "us-exit.example.com", "region": "US"}).json()
+
+    entry_hy2 = admin.post("/api/v1/endpoints", json={
+        "server_id": hk["id"], "name": "Hy2", "protocol": "hysteria2", "port": 8443, "sni": "hk-entry.example.com"
+    }).json()
+    entry_vl = admin.post("/api/v1/endpoints", json={
+        "server_id": hk["id"], "name": "VLESS", "protocol": "vless", "transport": "ws", "security": "tls",
+        "port": 443, "sni": "hk-entry.example.com", "path": "/vl", "xray_tag": "vless-ws-tls"
+    }).json()
+    # Landing server has BOTH a direct endpoint and a chained endpoint sharing the same xray_tag
+    exit_direct = admin.post("/api/v1/endpoints", json={
+        "server_id": us["id"], "name": "VLESS 直连", "protocol": "vless", "transport": "ws", "security": "tls",
+        "port": 443, "sni": "us-exit.example.com", "path": "/vl", "xray_tag": "vless-ws-tls"
+    }).json()
+    exit_chained_vl = admin.post("/api/v1/endpoints", json={
+        "server_id": us["id"], "name": "VLESS 经HK", "protocol": "vless", "transport": "ws", "security": "tls",
+        "port": 443, "sni": "us-exit.example.com", "path": "/vl", "xray_tag": "vless-ws-tls",
+        "dialer_proxy_endpoint_id": entry_hy2["id"]
+    }).json()
+    exit_chained_hy2 = admin.post("/api/v1/endpoints", json={
+        "server_id": us["id"], "name": "Hy2 经HK", "protocol": "hysteria2", "port": 8443, "sni": "us-exit.example.com",
+        "dialer_proxy_endpoint_id": entry_vl["id"]
+    }).json()
+    assert exit_chained_vl["dialer_proxy_endpoint_id"] == entry_hy2["id"]
+    assert "V6VPS 香港" in exit_chained_vl["dialer_proxy_name"]
+
+    # Group ONLY grants the chained landing endpoints (NOT the HK entry endpoints directly)
+    g_chain = admin.post("/api/v1/groups", json={
+        "name": "chain-only", "endpoint_ids": [exit_chained_vl["id"], exit_chained_hy2["id"]]
+    }).json()
+    g_direct = admin.post("/api/v1/groups", json={
+        "name": "us-direct", "endpoint_ids": [exit_direct["id"]]
+    }).json()
+    u_chain = admin.post("/api/v1/users", json={"username": "alice", "group_ids": [g_chain["id"]]}).json()
+    u_direct = admin.post("/api/v1/users", json={"username": "bob", "group_ids": [g_direct["id"]]}).json()
+
+    # 1) Clash profile includes relay-only HK entries in `proxies` so `dialer-proxy` resolves,
+    #    but hides them from selector/url-test/region groups.
+    clash_doc = yaml.safe_load(admin.get(f"/sub/{u_chain['token']}?target=clash").text)
+    proxies_by_name = {p["name"]: p for p in clash_doc["proxies"]}
+    assert len(proxies_by_name) == 4  # 2 chained landing + 2 relay-only entries
+    vl_node = next(p for p in clash_doc["proxies"] if "VLESS 经HK" in p["name"])
+    hy2_node = next(p for p in clash_doc["proxies"] if "Hy2 经HK" in p["name"])
+    assert vl_node["dialer-proxy"] in proxies_by_name and "V6VPS 香港 · Hy2" in vl_node["dialer-proxy"]
+    assert hy2_node["dialer-proxy"] in proxies_by_name and "V6VPS 香港 · VLESS" in hy2_node["dialer-proxy"]
+    groups_by_name = {g["name"]: g for g in clash_doc["proxy-groups"]}
+    # Only the 2 US landing nodes appear in 自动选择 & 美国节点; HK entry-only relays are hidden
+    assert set(groups_by_name["♻️ 自动选择"]["proxies"]) == {vl_node["name"], hy2_node["name"]}
+    assert not any("香港" in name for name in groups_by_name)
+    # Landing region is US, so 🤖 AI 服务 gets the chained US nodes automatically!
+    assert vl_node["name"] in groups_by_name["🤖 AI 服务"]["proxies"]
+
+    # 2) sing-box emits `detour` matching the exact relay outbound tag
+    sb_cfg = json.loads(admin.get(f"/sub/{u_chain['token']}?target=singbox").text)
+    sb_by_tag = {o["tag"]: o for o in sb_cfg["outbounds"]}
+    assert sb_by_tag[vl_node["name"]]["detour"] == vl_node["dialer-proxy"]
+    assert sb_by_tag[hy2_node["name"]]["detour"] == hy2_node["dialer-proxy"]
+    assert sb_by_tag[vl_node["dialer-proxy"]]["type"] == "hysteria2"
+    assert sb_by_tag[hy2_node["dialer-proxy"]]["type"] == "vless"
+    assert set(sb_by_tag["♻️ 自动选择"]["outbounds"]) == {vl_node["name"], hy2_node["name"]}
+
+    # 3) v2ray & public sub page skip relay-only helper entries
+    v2_lines = base64.b64decode(admin.get(f"/sub/{u_chain['token']}?target=v2ray").text).decode().splitlines()
+    assert len(v2_lines) == 2
+    pub = admin.get(f"/api/public/sub/{u_chain['token']}").json()
+    assert len(pub["nodes"]) == 2
+    assert all(n["dialer_proxy"] for n in pub["nodes"])
+
+    # 4) Agent config on HK entry server automatically authorizes `alice` (via dependent landing endpoints),
+    #    and agent config on US landing server merges duplicate `xray_tag` without duplicate inbound entries!
+    hk_cfg = admin.get(f"/api/v1/servers/{hk['id']}/agent-config").json()
+    assert u_chain["email"] in hk_cfg["hysteria2"]["users"].values()
+    hk_vl_ib = next(ib for ib in hk_cfg["xray"]["inbounds"] if ib["tag"] == "vless-ws-tls")
+    assert [c["email"] for c in hk_vl_ib["clients"]] == [u_chain["email"]]
+
+    us_cfg = admin.get(f"/api/v1/servers/{us['id']}/agent-config").json()
+    us_vl_inbounds = [ib for ib in us_cfg["xray"]["inbounds"] if ib["tag"] == "vless-ws-tls"]
+    assert len(us_vl_inbounds) == 1  # merged cleanly, no duplicate tag
+    assert {c["email"] for c in us_vl_inbounds[0]["clients"]} == {u_chain["email"], u_direct["email"]}
+
+    # 5) Disabling the HK entry endpoint hides the dependent US chained endpoint from subscription
+    admin.patch(f"/api/v1/endpoints/{entry_hy2['id']}", json={"enabled": False})
+    clash_after = yaml.safe_load(admin.get(f"/sub/{u_chain['token']}?target=clash").text)
+    assert not any("VLESS 经HK" in p["name"] for p in clash_after["proxies"])
+    assert any("Hy2 经HK" in p["name"] for p in clash_after["proxies"])
+
+
+def test_proxy_chaining_validation_and_cleanup(admin):
+    s = admin.post("/api/v1/servers", json={"name": "Node A", "address": "a.example.com", "region": "HK"}).json()
+    ep1 = admin.post("/api/v1/endpoints", json={
+        "server_id": s["id"], "name": "EP1", "protocol": "hysteria2", "port": 8443
+    }).json()
+    ep2 = admin.post("/api/v1/endpoints", json={
+        "server_id": s["id"], "name": "EP2", "protocol": "hysteria2", "port": 8444,
+        "dialer_proxy_endpoint_id": ep1["id"]
+    }).json()
+    # Self-chain rejected
+    assert admin.patch(f"/api/v1/endpoints/{ep1['id']}", json={"dialer_proxy_endpoint_id": ep1["id"]}).status_code == 422
+    # Cycle ep1 -> ep2 -> ep1 rejected
+    assert admin.patch(f"/api/v1/endpoints/{ep1['id']}", json={"dialer_proxy_endpoint_id": ep2["id"]}).status_code == 422
+    # Non-existent dialer_proxy rejected
+    assert admin.patch(f"/api/v1/endpoints/{ep1['id']}", json={"dialer_proxy_endpoint_id": 999999}).status_code == 422
+    # Clearing back to null works
+    cleared = admin.patch(f"/api/v1/endpoints/{ep2['id']}", json={"dialer_proxy_endpoint_id": None}).json()
+    assert cleared["dialer_proxy_endpoint_id"] is None and cleared["dialer_proxy_name"] == ""
+    # Re-link and delete entry endpoint -> landing endpoint's dialer_proxy is cleanly reset to None
+    admin.patch(f"/api/v1/endpoints/{ep2['id']}", json={"dialer_proxy_endpoint_id": ep1["id"]})
+    assert admin.delete(f"/api/v1/endpoints/{ep1['id']}").status_code == 200
+    eps = admin.get("/api/v1/endpoints").json()
+    ep2_after = next(e for e in eps if e["id"] == ep2["id"])
+    assert ep2_after["dialer_proxy_endpoint_id"] is None
+
+
+def test_proxy_chaining_shared_entry_and_db_migration(admin, tmp_path):
+    from sqlalchemy import inspect as sa_inspect, text
+
+    from nodehub.db import _migrate_schema, make_engine
+
+    # 1) Legacy DB migration adds dialer_proxy_endpoint_id idempotently even when servers is already up to date
+    db_file = tmp_path / "legacy.db"
+    eng = make_engine(f"sqlite:///{db_file}")
+    with eng.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE servers (id INTEGER PRIMARY KEY, quota_bytes BIGINT DEFAULT 0 NOT NULL, "
+            "used_up BIGINT DEFAULT 0 NOT NULL, used_down BIGINT DEFAULT 0 NOT NULL, "
+            "reset_strategy VARCHAR(16) DEFAULT 'none' NOT NULL, reset_day INTEGER DEFAULT 1 NOT NULL, "
+            "last_reset_at DATETIME)"
+        ))
+        conn.execute(text("CREATE TABLE endpoints (id INTEGER PRIMARY KEY, name VARCHAR(96))"))
+    _migrate_schema(eng)
+    _migrate_schema(eng)  # idempotent second run
+    cols = {c["name"] for c in sa_inspect(eng).get_columns("endpoints")}
+    assert "dialer_proxy_endpoint_id" in cols
+    eng.dispose()
+
+    # 2) When entry endpoint IS ALSO in the group, it appears once in proxies and is reused by dialer-proxy
+    hk = admin.post("/api/v1/servers", json={"name": "Acck 香港", "address": "acck.example.com", "region": "HK"}).json()
+    us = admin.post("/api/v1/servers", json={"name": "CentrixNodes 纽约", "address": "ny.example.com", "region": "US"}).json()
+    entry = admin.post("/api/v1/endpoints", json={
+        "server_id": hk["id"], "name": "Hy2", "protocol": "hysteria2", "port": 8443
+    }).json()
+    landing = admin.post("/api/v1/endpoints", json={
+        "server_id": us["id"], "name": "VLESS 经Acck", "protocol": "vless", "transport": "ws", "security": "tls",
+        "port": 443, "path": "/vl", "xray_tag": "vless-ws", "dialer_proxy_endpoint_id": entry["id"]
+    }).json()
+    g = admin.post("/api/v1/groups", json={"name": "both", "endpoint_ids": [entry["id"], landing["id"]]}).json()
+    u = admin.post("/api/v1/users", json={"username": "charlie", "group_ids": [g["id"]]}).json()
+    doc = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
+    assert len(doc["proxies"]) == 2  # no duplicate entry proxy
+    entry_p = next(p for p in doc["proxies"] if "Acck 香港" in p["name"])
+    landing_p = next(p for p in doc["proxies"] if "CentrixNodes 纽约" in p["name"])
+    assert landing_p["dialer-proxy"] == entry_p["name"]
+    groups = {gr["name"]: gr["proxies"] for gr in doc["proxy-groups"]}
+    assert entry_p["name"] in groups["♻️ 自动选择"] and landing_p["name"] in groups["♻️ 自动选择"]
+    assert any("香港" in gn for gn in groups) and any("美国" in gn for gn in groups)

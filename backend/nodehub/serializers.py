@@ -54,9 +54,14 @@ def endpoint_out(e: Endpoint) -> dict:
     d = {c: getattr(e, c) for c in (
         "id", "server_id", "name", "protocol", "transport", "security", "port", "host", "sni", "path", "ws_host",
         "service_name", "alpn", "fingerprint", "flow", "reality_pbk", "reality_sid", "reality_spx", "allow_insecure",
-        "obfs", "hop_ports", "up_mbps", "down_mbps", "ss_method", "managed", "xray_tag", "enabled", "sort_order")}
+        "obfs", "hop_ports", "up_mbps", "down_mbps", "ss_method", "managed", "xray_tag", "enabled", "sort_order",
+        "dialer_proxy_endpoint_id")}
     d["label"] = endpoint_label(e)
     d["server_name"] = e.server.name if e.server else ""
+    dp = e.dialer_proxy
+    d["dialer_proxy_name"] = (
+        f"{dp.server.name} · {endpoint_label(dp)}" if (dp and dp.server) else (endpoint_label(dp) if dp else "")
+    )
     d["has_static_secret"] = bool(e.static_secret)
     d["group_ids"] = [g.id for g in e.groups]
     return d

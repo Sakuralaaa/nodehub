@@ -77,7 +77,8 @@ export interface Endpoint {
   host: string; sni: string; path: string; ws_host: string; service_name: string; alpn: string; fingerprint: string
   flow: string; reality_pbk: string; reality_sid: string; reality_spx: string; allow_insecure: boolean; obfs: string
   hop_ports: string; up_mbps: number; down_mbps: number; ss_method: string; managed: boolean; xray_tag: string
-  enabled: boolean; sort_order: number; label: string; server_name: string; has_static_secret: boolean; group_ids: number[]
+  enabled: boolean; sort_order: number; dialer_proxy_endpoint_id: number | null; dialer_proxy_name?: string
+  label: string; server_name: string; has_static_secret: boolean; group_ids: number[]
 }
 
 export interface ServerSystem {
@@ -117,6 +118,7 @@ export interface User {
 export interface UserLink {
   name: string
   type: string
+  dialer_proxy?: string
   link: string
 }
 
@@ -173,7 +175,7 @@ export interface SubInfo {
   reset_strategy: string
   next_reset: string | null
   groups: string[]
-  nodes: { name: string; type: string; region: string; link: string }[]
+  nodes: { name: string; type: string; region: string; dialer_proxy?: string; link: string }[]
   urls: SubUrls
   site_title: string
   announcement: string

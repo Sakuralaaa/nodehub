@@ -111,10 +111,17 @@ class Endpoint(Base):
     static_secret: Mapped[str] = mapped_column(String(255), default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    # Optional front-hop endpoint for proxy chaining (Clash dialer-proxy / sing-box detour)
+    dialer_proxy_endpoint_id: Mapped[int | None] = mapped_column(
+        ForeignKey("endpoints.id", ondelete="SET NULL"), nullable=True, default=None
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     server: Mapped[Server] = relationship(back_populates="endpoints")
     groups: Mapped[list[Group]] = relationship(secondary=group_endpoints, back_populates="endpoints")
+    dialer_proxy: Mapped[Endpoint | None] = relationship(
+        "Endpoint", remote_side="Endpoint.id", foreign_keys=[dialer_proxy_endpoint_id]
+    )
 
 
 class Group(Base):

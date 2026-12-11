@@ -44,7 +44,10 @@ export function EndpointPicker({ servers, value, onChange }: { servers: Server[]
                 <label key={e.id} className="flex cursor-pointer items-center gap-2.5 rounded-md py-1.5 pl-6">
                   <Checkbox checked={sel.has(e.id)} onChange={(x) => onChange(x ? [...value, e.id] : value.filter((i) => i !== e.id))} />
                   <ProtoBadge protocol={e.protocol} />
-                  <span className="truncate text-[12.5px] text-muted">{e.name || transportLabel(e)} · {e.port}</span>
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted" title={e.dialer_proxy_name ? `${e.name || transportLabel(e)} · ${t('经', 'via')} ${e.dialer_proxy_name}` : undefined}>
+                    {e.name || transportLabel(e)} · {e.port}
+                    {e.dialer_proxy_endpoint_id && <span className="ml-1 text-[11px] text-accent">⛓ {e.dialer_proxy_name || `#${e.dialer_proxy_endpoint_id}`}</span>}
+                  </span>
                 </label>
               ))}
               {!s.endpoints.length && <div className="py-1.5 pl-6 text-[12px] text-subtle">{t('无端点', 'No endpoints')}</div>}

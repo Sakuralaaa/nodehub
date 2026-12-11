@@ -90,7 +90,10 @@ def sub_info(token: str, request: Request, db: Session = Depends(get_db)):
     base = base_url(request, db)
     nodes = []
     for s in user_specs(u):
+        if s.get("_relay_only"):
+            continue
         nodes.append({"name": s["name"], "type": s["type"], "region": s.get("_region", ""),
+                      "dialer_proxy": s.get("dialer_proxy", ""),
                       "link": render_link(s) if is_active(u, now) else ""})
     return {
         "username": u.username, "status": user_status(u, now), "used_up": u.used_up, "used_down": u.used_down,
@@ -140,8 +143,14 @@ async def agent_report(request: Request, srv: Server = Depends(agent_server), db
 async def agent_discover(request: Request, srv: Server = Depends(agent_server), db: Session = Depends(get_db)):
     payload = await request.json()
     created, updated = 0, 0
-    existing = {e.xray_tag: e for e in srv.endpoints if e.xray_tag}
-    existing_hy2 = next((e for e in srv.endpoints if e.protocol == "hysteria2" and e.managed), None)
+    existing = {e.xray_tag: e for e in srv.endpoints if e.xray_tag and e.dialer_proxy_endpoint_id is None}
+    for e in srv.endpoints:
+        if e.xray_tag and e.xray_tag not in existing:
+            existing[e.xray_tag] = e
+    existing_hy2 = next(
+        (e for e in srv.endpoints if e.protocol == "hysteria2" and e.managed and e.dialer_proxy_endpoint_id is None),
+        next((e for e in srv.endpoints if e.protocol == "hysteria2" and e.managed), None),
+    )
     for ib in payload.get("inbounds", []):
         proto = ib.get("protocol")
         if proto not in ("vless", "vmess", "trojan", "hysteria2"):

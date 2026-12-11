@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import settings
-from ..models import AuditLog, Endpoint, Server, TrafficSample, User, utcnow
+from ..models import AuditLog, Endpoint, Group, Server, TrafficSample, User, utcnow
 from .quota import add_server_usage, add_usage, apply_reset, is_active, needs_reset, server_limited
 
 log = logging.getLogger("nodehub")
@@ -60,20 +60,48 @@ def server_online(srv: Server, now: datetime | None = None) -> bool:
 
 
 # ------------------------------------------------------------------ agent config
+def _dependent_endpoints(db: Session, root: Endpoint) -> list[Endpoint]:
+    """Return `root` plus all enabled endpoints (on enabled, non-limited servers) that transitively
+    chain through `root` via `dialer_proxy_endpoint_id`, so the front-hop agent authorizes their users."""
+    out: list[Endpoint] = [root]
+    seen: set[int] = {root.id}
+    frontier: list[int] = [root.id]
+    while frontier:
+        children = list(db.scalars(
+            select(Endpoint)
+            .where(Endpoint.dialer_proxy_endpoint_id.in_(frontier), Endpoint.enabled.is_(True))
+            .options(selectinload(Endpoint.server), selectinload(Endpoint.groups).selectinload(Group.users))
+        ))
+        next_frontier: list[int] = []
+        for child in children:
+            if child.id in seen:
+                continue
+            if not child.server or not child.server.enabled or server_limited(child.server):
+                continue
+            seen.add(child.id)
+            out.append(child)
+            next_frontier.append(child.id)
+        frontier = next_frontier
+    return out
+
+
 def users_for_endpoint(db: Session, ep: Endpoint, now: datetime) -> list[User]:
     seen: dict[int, User] = {}
-    for g in ep.groups:
-        for u in g.users:
-            if u.id not in seen and is_active(u, now):
-                seen[u.id] = u
+    for dep in _dependent_endpoints(db, ep):
+        for g in dep.groups:
+            for u in g.users:
+                if u.id not in seen and is_active(u, now):
+                    seen[u.id] = u
     return sorted(seen.values(), key=lambda u: u.id)
 
 
 def build_agent_config(db: Session, srv: Server) -> dict:
     now = utcnow()
     srv = db.scalar(select(Server).where(Server.id == srv.id).options(
-        selectinload(Server.endpoints).selectinload(Endpoint.groups)))
-    inbounds, hy2_users = [], {}
+        selectinload(Server.endpoints).selectinload(Endpoint.groups).selectinload(Group.users)))
+    inbounds_meta: dict[str, dict] = {}
+    inbounds_clients: dict[str, dict[str, tuple[int, dict]]] = {}
+    hy2_users: dict[str, str] = {}
     srv_active = bool(srv.enabled) and not server_limited(srv)
     for ep in srv.endpoints:
         if not ep.managed:
@@ -83,7 +111,10 @@ def build_agent_config(db: Session, srv: Server) -> dict:
             for u in users:
                 hy2_users[u.password] = u.email
             continue
-        clients = []
+        if not ep.xray_tag:
+            continue
+        inbounds_meta.setdefault(ep.xray_tag, {"tag": ep.xray_tag, "protocol": ep.protocol})
+        bucket = inbounds_clients.setdefault(ep.xray_tag, {})
         for u in users:
             c: dict = {"email": u.email}
             if ep.protocol in ("vless", "vmess"):
@@ -92,9 +123,11 @@ def build_agent_config(db: Session, srv: Server) -> dict:
                     c["flow"] = ep.flow
             else:
                 c["password"] = u.password
-            clients.append(c)
-        if ep.xray_tag:
-            inbounds.append({"tag": ep.xray_tag, "protocol": ep.protocol, "clients": clients})
+            bucket[u.email] = (u.id, c)
+    inbounds = [
+        {**meta, "clients": [c for _, c in sorted(inbounds_clients[tag].values(), key=lambda item: item[0])]}
+        for tag, meta in inbounds_meta.items()
+    ]
     body = {"xray": {"inbounds": inbounds}, "hysteria2": {"users": hy2_users}}
     rev = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
     return {"revision": rev, "report_interval": 60, **body}

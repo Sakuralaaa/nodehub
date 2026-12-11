@@ -45,6 +45,7 @@ def endpoint_spec(ep, user=None) -> dict:  # noqa: ANN001
         "port": ep.port,
         "_region": srv.region or "",
         "_endpoint_id": ep.id,
+        "_dialer_proxy_endpoint_id": getattr(ep, "dialer_proxy_endpoint_id", None),
     }
     if ep.managed and user is not None:
         uid, pwd = user.uuid, user.password
@@ -78,11 +79,32 @@ def endpoint_spec(ep, user=None) -> dict:  # noqa: ANN001
     return spec
 
 
+def _endpoint_available(ep) -> bool:  # noqa: ANN001
+    return bool(ep is not None and ep.enabled and ep.server is not None and ep.server.enabled
+                and not server_limited(ep.server))
+
+
+def _dialer_chain(ep) -> list | None:  # noqa: ANN001
+    """Return front-hop endpoints [hop1, hop2, ...] if every hop is available and acyclic, else None."""
+    chain = []
+    seen = {ep.id}
+    cur = getattr(ep, "dialer_proxy", None)
+    while cur is not None:
+        if cur.id in seen or not _endpoint_available(cur):
+            return None
+        seen.add(cur.id)
+        chain.append(cur)
+        cur = getattr(cur, "dialer_proxy", None)
+    return chain
+
+
 def user_endpoints(user) -> list:  # noqa: ANN001
     seen, out = set(), []
     for g in user.groups:
         for ep in g.endpoints:
-            if ep.id in seen or not ep.enabled or not ep.server.enabled or server_limited(ep.server):
+            if ep.id in seen or not _endpoint_available(ep):
+                continue
+            if _dialer_chain(ep) is None:
                 continue
             seen.add(ep.id)
             out.append(ep)
@@ -91,8 +113,26 @@ def user_endpoints(user) -> list:  # noqa: ANN001
 
 
 def user_specs(user) -> list[dict]:  # noqa: ANN001
-    specs = [endpoint_spec(ep, user) for ep in user_endpoints(user)]
-    return dedupe_names(specs)
+    direct_eps = user_endpoints(user)
+    direct_ids = {ep.id for ep in direct_eps}
+    relay_map: dict[int, object] = {}
+    for ep in direct_eps:
+        for hop in _dialer_chain(ep) or []:
+            if hop.id not in direct_ids and hop.id not in relay_map:
+                relay_map[hop.id] = hop
+    relay_eps = sorted(relay_map.values(), key=lambda e: (e.server.sort_order, e.server.id, e.sort_order, e.id))
+    specs = [endpoint_spec(ep, user) for ep in direct_eps]
+    for ep in relay_eps:
+        s = endpoint_spec(ep, user)
+        s["_relay_only"] = True
+        specs.append(s)
+    dedupe_names(specs)
+    id_to_name = {s["_endpoint_id"]: s["name"] for s in specs if "_endpoint_id" in s}
+    for s in specs:
+        dp_id = s.get("_dialer_proxy_endpoint_id")
+        if dp_id and dp_id in id_to_name:
+            s["dialer_proxy"] = id_to_name[dp_id]
+    return specs
 
 
 def dedupe_names(specs: list[dict]) -> list[dict]:
@@ -109,7 +149,8 @@ def dedupe_names(specs: list[dict]) -> list[dict]:
 
 # ---------------------------------------------------------------- base64
 def render_v2ray(specs: list[dict]) -> str:
-    return base64.b64encode("\n".join(render_link(s) for s in specs).encode()).decode()
+    visible = [s for s in specs if not s.get("_relay_only")]
+    return base64.b64encode("\n".join(render_link(s) for s in visible).encode()).decode()
 
 
 # ---------------------------------------------------------------- clash / mihomo
@@ -118,8 +159,7 @@ def spec_to_clash(s: dict) -> dict:
     p: dict = OrderedDict(name=s["name"], type=t, server=s["server"], port=int(s["port"]))
     if t == "ss":
         p.update(cipher=s["cipher"], password=s["password"], udp=True)
-        return dict(p)
-    if t == "hysteria2":
+    elif t == "hysteria2":
         p["password"] = s["password"]
         if s.get("ports"):
             p["ports"] = s["ports"]
@@ -134,47 +174,49 @@ def spec_to_clash(s: dict) -> dict:
         if s.get("down_mbps"):
             p["down"] = f"{s['down_mbps']} Mbps"
         p["alpn"] = ["h3"]
-        return dict(p)
-    if t in ("vless", "vmess"):
-        p["uuid"] = s["uuid"]
-    if t == "vmess":
-        p.update(alterId=0, cipher=s.get("cipher", "auto"))
-    if t == "trojan":
-        p["password"] = s["password"]
-    p["udp"] = True
-    net = s.get("network", "tcp")
-    if net == "httpupgrade":  # mihomo: ws with v2ray-http-upgrade
-        p["network"] = "ws"
     else:
-        p["network"] = net
-    sec = s.get("security", "none")
-    if t != "trojan":
-        p["tls"] = sec in ("tls", "reality")
-    if sec in ("tls", "reality"):
-        if s.get("sni"):
-            p["sni" if t == "trojan" else "servername"] = s["sni"]
-        if s.get("alpn"):
-            p["alpn"] = s["alpn"]
-        p["client-fingerprint"] = s.get("fp") or "chrome"
-        p["skip-cert-verify"] = bool(s.get("insecure"))
-    if t == "vless" and s.get("flow"):
-        p["flow"] = s["flow"]
-    if sec == "reality":
-        ro = {"public-key": s.get("pbk", "")}
-        if s.get("sid"):
-            ro["short-id"] = s["sid"]
-        p["reality-opts"] = ro
-    if net in ("ws", "httpupgrade"):
-        wo: dict = {"path": s.get("path") or "/"}
-        if s.get("host"):
-            wo["headers"] = {"Host": s["host"]}
-        if net == "httpupgrade":
-            wo["v2ray-http-upgrade"] = True
-        p["ws-opts"] = wo
-    if net == "grpc":
-        p["grpc-opts"] = {"grpc-service-name": s.get("service_name", "")}
-    if net == "xhttp":
-        p["xhttp-opts"] = {"path": s.get("path") or "/", **({"host": s["host"]} if s.get("host") else {})}
+        if t in ("vless", "vmess"):
+            p["uuid"] = s["uuid"]
+        if t == "vmess":
+            p.update(alterId=0, cipher=s.get("cipher", "auto"))
+        if t == "trojan":
+            p["password"] = s["password"]
+        p["udp"] = True
+        net = s.get("network", "tcp")
+        if net == "httpupgrade":  # mihomo: ws with v2ray-http-upgrade
+            p["network"] = "ws"
+        else:
+            p["network"] = net
+        sec = s.get("security", "none")
+        if t != "trojan":
+            p["tls"] = sec in ("tls", "reality")
+        if sec in ("tls", "reality"):
+            if s.get("sni"):
+                p["sni" if t == "trojan" else "servername"] = s["sni"]
+            if s.get("alpn"):
+                p["alpn"] = s["alpn"]
+            p["client-fingerprint"] = s.get("fp") or "chrome"
+            p["skip-cert-verify"] = bool(s.get("insecure"))
+        if t == "vless" and s.get("flow"):
+            p["flow"] = s["flow"]
+        if sec == "reality":
+            ro = {"public-key": s.get("pbk", "")}
+            if s.get("sid"):
+                ro["short-id"] = s["sid"]
+            p["reality-opts"] = ro
+        if net in ("ws", "httpupgrade"):
+            wo: dict = {"path": s.get("path") or "/"}
+            if s.get("host"):
+                wo["headers"] = {"Host": s["host"]}
+            if net == "httpupgrade":
+                wo["v2ray-http-upgrade"] = True
+            p["ws-opts"] = wo
+        if net == "grpc":
+            p["grpc-opts"] = {"grpc-service-name": s.get("service_name", "")}
+        if net == "xhttp":
+            p["xhttp-opts"] = {"path": s.get("path") or "/", **({"host": s["host"]} if s.get("host") else {})}
+    if s.get("dialer_proxy"):
+        p["dialer-proxy"] = s["dialer_proxy"]
     return dict(p)
 
 
@@ -225,8 +267,9 @@ def region_groups(specs: list[dict]) -> "OrderedDict[str, list[str]]":
 
 def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
     proxies = [spec_to_clash(s) for s in specs]
-    names = [p["name"] for p in proxies] or ["DIRECT"]
-    regions = region_groups(specs)
+    visible_specs = [s for s in specs if not s.get("_relay_only")]
+    names = [s["name"] for s in visible_specs] or ["DIRECT"]
+    regions = region_groups(visible_specs)
     region_names = list(regions.keys())
 
     def url_test(name: str, members: list[str]) -> dict:
@@ -239,7 +282,7 @@ def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
     ]
     # AI: prefer non-HK regions (OpenAI/Anthropic block HK)
     ai_regions = [r for r in region_names if "香港" not in r]
-    ai_nodes = [s["name"] for s in specs if s.get("_region") not in ("HK", "CN")] or names
+    ai_nodes = [s["name"] for s in visible_specs if s.get("_region") not in ("HK", "CN")] or names
     groups += [
         {"name": G_AI, "type": "select", "proxies": [*ai_regions, *ai_nodes, G_SELECT]},
         {"name": G_STREAM, "type": "select", "proxies": [G_SELECT, *region_names, *names]},
@@ -296,16 +339,8 @@ def spec_to_singbox(s: dict) -> dict:
                "server_port": int(s["port"])}
     if t == "ss":
         o.update(method=s["cipher"], password=s["password"])
-        return o
-    if t in ("vless", "vmess"):
-        o["uuid"] = s["uuid"]
-    if t == "vmess":
-        o.update(security="auto", alter_id=0)
-    if t in ("trojan", "hysteria2"):
+    elif t == "hysteria2":
         o["password"] = s["password"]
-    if t == "vless" and s.get("flow"):
-        o["flow"] = s["flow"]
-    if t == "hysteria2":
         tls = {"enabled": True, "alpn": ["h3"], "insecure": bool(s.get("insecure"))}
         if s.get("sni"):
             tls["server_name"] = s["sni"]
@@ -318,28 +353,38 @@ def spec_to_singbox(s: dict) -> dict:
             o["up_mbps"] = s["up_mbps"]
         if s.get("down_mbps"):
             o["down_mbps"] = s["down_mbps"]
-        return o
-    sec = s.get("security", "none")
-    if sec in ("tls", "reality"):
-        tls = {"enabled": True, "insecure": bool(s.get("insecure")),
-               "utls": {"enabled": True, "fingerprint": s.get("fp") or "chrome"}}
-        if s.get("sni"):
-            tls["server_name"] = s["sni"]
-        if s.get("alpn"):
-            tls["alpn"] = s["alpn"]
-        if sec == "reality":
-            tls["reality"] = {"enabled": True, "public_key": s.get("pbk", ""), "short_id": s.get("sid", "")}
-        o["tls"] = tls
-    net = s.get("network", "tcp")
-    if net == "ws":
-        tr = {"type": "ws", "path": s.get("path") or "/"}
-        if s.get("host"):
-            tr["headers"] = {"Host": s["host"]}
-        o["transport"] = tr
-    elif net == "httpupgrade":
-        o["transport"] = {"type": "httpupgrade", "path": s.get("path") or "/", "host": s.get("host", "")}
-    elif net == "grpc":
-        o["transport"] = {"type": "grpc", "service_name": s.get("service_name", "")}
+    else:
+        if t in ("vless", "vmess"):
+            o["uuid"] = s["uuid"]
+        if t == "vmess":
+            o.update(security="auto", alter_id=0)
+        if t == "trojan":
+            o["password"] = s["password"]
+        if t == "vless" and s.get("flow"):
+            o["flow"] = s["flow"]
+        sec = s.get("security", "none")
+        if sec in ("tls", "reality"):
+            tls = {"enabled": True, "insecure": bool(s.get("insecure")),
+                   "utls": {"enabled": True, "fingerprint": s.get("fp") or "chrome"}}
+            if s.get("sni"):
+                tls["server_name"] = s["sni"]
+            if s.get("alpn"):
+                tls["alpn"] = s["alpn"]
+            if sec == "reality":
+                tls["reality"] = {"enabled": True, "public_key": s.get("pbk", ""), "short_id": s.get("sid", "")}
+            o["tls"] = tls
+        net = s.get("network", "tcp")
+        if net == "ws":
+            tr = {"type": "ws", "path": s.get("path") or "/"}
+            if s.get("host"):
+                tr["headers"] = {"Host": s["host"]}
+            o["transport"] = tr
+        elif net == "httpupgrade":
+            o["transport"] = {"type": "httpupgrade", "path": s.get("path") or "/", "host": s.get("host", "")}
+        elif net == "grpc":
+            o["transport"] = {"type": "grpc", "service_name": s.get("service_name", "")}
+    if s.get("dialer_proxy"):
+        o["detour"] = s["dialer_proxy"]
     return o
 
 
@@ -348,8 +393,9 @@ RULESET_BASE = "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@sing/
 
 def render_singbox(specs: list[dict]) -> str:
     outs = [spec_to_singbox(s) for s in specs]
-    names = [o["tag"] for o in outs]
-    regions = region_groups(specs)
+    visible_specs = [s for s in specs if not s.get("_relay_only")]
+    names = [s["name"] for s in visible_specs]
+    regions = region_groups(visible_specs)
     rs = lambda tag, kind: {"type": "remote", "tag": tag, "format": "binary",  # noqa: E731
                             "url": f"{RULESET_BASE}/{kind}/{tag.split('-', 1)[1]}.srs",
                             "download_detour": G_SELECT}
