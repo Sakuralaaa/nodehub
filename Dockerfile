@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
-# ---- 1. web UI
-FROM node:22-alpine AS web
+# ---- 1. web UI (arch-independent static assets; build natively on host)
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
 WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-# ---- 2. agent binaries (static, both architectures, served to VPSes by the panel)
-FROM golang:1.23-alpine AS agent
+# ---- 2. agent binaries (static, cross-compiled for both architectures natively on host)
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS agent
 WORKDIR /src
 COPY agent/ ./
 RUN go test ./... \
@@ -21,13 +21,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     NODEHUB_DATA_DIR=/data NODEHUB_STATIC_DIR=/app/static NODEHUB_AGENT_DIST_DIR=/app/agent-dist
 WORKDIR /app
 COPY backend/pyproject.toml backend/
+RUN mkdir -p backend/nodehub && touch backend/nodehub/__init__.py \
+ && pip install --no-cache-dir setuptools ./backend \
+ && useradd -r -u 10001 -d /data nodehub && mkdir -p /data && chown nodehub /data
+COPY cli/ /app/cli/
+RUN pip install --no-cache-dir --no-deps --no-build-isolation ./cli
 COPY backend/nodehub backend/nodehub
-RUN pip install --no-cache-dir ./backend && useradd -r -u 10001 -d /data nodehub && mkdir -p /data && chown nodehub /data
+RUN pip install --no-cache-dir --no-deps --no-build-isolation --force-reinstall ./backend
 COPY --from=web /web/dist /app/static
 COPY --from=agent /out /app/agent-dist
 COPY agent/install.sh /app/agent/install.sh
-COPY cli/ /app/cli/
-RUN pip install --no-cache-dir ./cli
 COPY deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 VOLUME ["/data"]
 EXPOSE 8000
