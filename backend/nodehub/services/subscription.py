@@ -261,12 +261,10 @@ def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
         return {"name": name, "type": "url-test", "proxies": members, "url": TEST_URL,
                 "interval": 300, "tolerance": 50, "lazy": True}
 
-    # AI: prefer non-HK nodes (OpenAI/Anthropic/Gemini block HK)
-    ai_nodes = [s["name"] for s in visible_specs if s.get("_region") not in ("HK", "CN")] or names
     groups: list[dict] = [
         {"name": G_SELECT, "type": "select", "proxies": [G_AUTO, *names, "DIRECT"]},
         {"name": G_GOOGLE, "type": "select", "proxies": [G_SELECT, *names]},
-        {"name": G_AI, "type": "select", "proxies": [*ai_nodes, G_SELECT]},
+        {"name": G_AI, "type": "select", "proxies": [G_SELECT, *names]},
         url_test(G_AUTO, names),
     ]
 
@@ -371,7 +369,6 @@ def render_singbox(specs: list[dict]) -> str:
     outs = [spec_to_singbox(s) for s in specs]
     visible_specs = [s for s in specs if not s.get("_relay_only")]
     names = [s["name"] for s in visible_specs]
-    ai_nodes = [s["name"] for s in visible_specs if s.get("_region") not in ("HK", "CN")] or names
     rs = lambda tag, kind: {"type": "remote", "tag": tag, "format": "binary",  # noqa: E731
                             "url": f"{RULESET_BASE}/{kind}/{tag.split('-', 1)[1]}.srs",
                             "download_detour": G_SELECT}
@@ -395,7 +392,7 @@ def render_singbox(specs: list[dict]) -> str:
             {"type": "selector", "tag": G_SELECT, "outbounds": [G_AUTO, *names, "direct"],
              "default": G_AUTO},
             {"type": "selector", "tag": G_GOOGLE, "outbounds": [G_SELECT, *names]},
-            {"type": "selector", "tag": G_AI, "outbounds": [*ai_nodes, G_SELECT]},
+            {"type": "selector", "tag": G_AI, "outbounds": [G_SELECT, *names]},
             {"type": "urltest", "tag": G_AUTO, "outbounds": names or ["direct"], "url": TEST_URL,
              "interval": "5m", "tolerance": 50},
             *outs,

@@ -332,4 +332,4 @@ def test_proxy_chaining_shared_entry_and_db_migration(admin, tmp_path):
     groups = {gr["name"]: gr["proxies"] for gr in doc["proxy-groups"]}
     assert entry_p["name"] in groups["♻️ 自动选择"] and landing_p["name"] in groups["♻️ 自动选择"]
     assert entry_p["name"] in groups["🔍 Google"] and landing_p["name"] in groups["🤖 AI 服务"]
-    assert entry_p["name"] not in groups["🤖 AI 服务"]  # HK entry excluded from AI group
+    assert entry_p["name"] in groups["🤖 AI 服务"]  # all nodes available in AI group (incl. HK)
