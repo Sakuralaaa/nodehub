@@ -52,6 +52,8 @@ def _migrate_schema(eng) -> None:  # noqa: ANN001
             ("reset_strategy", "VARCHAR(16) DEFAULT 'none' NOT NULL"),
             ("reset_day", "INTEGER DEFAULT 1 NOT NULL"),
             ("last_reset_at", "DATETIME"),
+            ("geo_status", "JSON DEFAULT '{}' NOT NULL"),
+            ("geo_override", "JSON DEFAULT '{}' NOT NULL"),
         ],
         "endpoints": [
             ("dialer_proxy_endpoint_id", "INTEGER REFERENCES endpoints(id) ON DELETE SET NULL"),

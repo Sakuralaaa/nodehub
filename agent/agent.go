@@ -50,13 +50,16 @@ type State struct {
 }
 
 type Agent struct {
-	cfg    *Config
-	http   *http.Client
-	mu     sync.Mutex
-	st     State
-	hy2    *Hy2Auth
-	xray   *Xray
-	online []string
+	cfg        *Config
+	http       *http.Client
+	mu         sync.Mutex
+	st         State
+	hy2        *Hy2Auth
+	xray       *Xray
+	online     []string
+	geo        GeoProbe
+	geoLastRun time.Time
+	geoRunning bool
 }
 
 func NewAgent(cfg *Config) *Agent {
@@ -133,6 +136,26 @@ func truncate(s string, n int) string {
 	return s
 }
 
+func (a *Agent) triggerGeo(force bool) {
+	a.mu.Lock()
+	if a.geoRunning || (!force && !a.geoLastRun.IsZero() && time.Since(a.geoLastRun) < geoProbeInterval) {
+		a.mu.Unlock()
+		return
+	}
+	a.geoRunning = true
+	a.mu.Unlock()
+
+	go func() {
+		res := probeGeo()
+		a.mu.Lock()
+		a.geo = res
+		a.geoLastRun = time.Now()
+		a.geoRunning = false
+		a.mu.Unlock()
+		log.Printf("geo probe: google=%s meta=%s", res.GoogleRegion, res.MetaRegion)
+	}()
+}
+
 func (a *Agent) Run(interval time.Duration) {
 	log.Printf("nodehub-agent %s starting: panel=%s node=%d xray=%v hysteria2=%v", version, a.cfg.PanelURL,
 		a.cfg.NodeID, a.cfg.Xray.Enabled, a.cfg.Hysteria2.Enabled)
@@ -140,6 +163,7 @@ func (a *Agent) Run(interval time.Duration) {
 		go a.hy2.Serve()
 	}
 	a.sync(true)
+	a.triggerGeo(true)
 	t := time.NewTicker(interval)
 	for range t.C {
 		a.tick()
@@ -230,6 +254,7 @@ func (a *Agent) collect() {
 }
 
 func (a *Agent) tick() {
+	a.triggerGeo(false)
 	a.mu.Lock()
 	a.collect()
 	report := map[string]any{
@@ -238,6 +263,9 @@ func (a *Agent) tick() {
 		"online":        a.online,
 		"agent_version": version,
 		"system":        systemInfo(a),
+	}
+	if a.geo.CheckedAt != "" {
+		report["geo"] = a.geo
 	}
 	if a.xray != nil {
 		report["xray_version"] = a.xray.Version()
@@ -250,10 +278,14 @@ func (a *Agent) tick() {
 	var resp struct {
 		Kick     []string `json:"kick"`
 		Revision string   `json:"revision"`
+		CheckGeo bool     `json:"check_geo"`
 	}
 	if err := a.request("POST", "/api/agent/v1/report", report, &resp); err != nil {
 		log.Printf("report failed, keeping deltas for next round: %v", err)
 		return
+	}
+	if resp.CheckGeo {
+		a.triggerGeo(true)
 	}
 	a.mu.Lock()
 	a.st.Pending = map[string]Traffic{}
@@ -347,6 +379,8 @@ func Check(cfg *Config) int {
 			fmt.Println("✓ hysteria trafficStats api reachable at", cfg.Hysteria2.TrafficAPI)
 		}
 	}
+	geo := probeGeo()
+	fmt.Printf("  geo probe: google=%s meta=%s\n", geo.GoogleRegion, geo.MetaRegion)
 	if ok {
 		return 0
 	}

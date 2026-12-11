@@ -59,6 +59,28 @@ def server_online(srv: Server, now: datetime | None = None) -> bool:
     return ((now or utcnow()) - srv.last_seen).total_seconds() < settings.node_offline_seconds
 
 
+def server_geo(srv: Server) -> dict:
+    """Effective Google & Meta CN-region (送中) status, combining agent probe with manual overrides."""
+    st = srv.geo_status if isinstance(srv.geo_status, dict) else {}
+    ov = srv.geo_override if isinstance(srv.geo_override, dict) else {}
+    g_reg = str(st.get("google_region") or "").upper()
+    m_reg = str(st.get("meta_region") or "").upper()
+    g_ov = ov.get("google_cn") if isinstance(ov.get("google_cn"), bool) else None
+    m_ov = ov.get("meta_cn") if isinstance(ov.get("meta_cn"), bool) else None
+    g_cn = g_ov if g_ov is not None else (g_reg == "CN")
+    m_cn = m_ov if m_ov is not None else (m_reg == "CN")
+    return {
+        "google_region": g_reg,
+        "google_cn": bool(g_cn),
+        "google_override": g_ov,
+        "meta_region": m_reg,
+        "meta_cn": bool(m_cn),
+        "meta_override": m_ov,
+        "checked_at": st.get("checked_at") or None,
+        "check_requested": bool(st.get("check_requested")),
+    }
+
+
 # ------------------------------------------------------------------ agent config
 def _dependent_endpoints(db: Session, root: Endpoint) -> list[Endpoint]:
     """Return `root` plus all enabled endpoints (on enabled, non-limited servers) that transitively
@@ -167,6 +189,19 @@ def ingest_report(db: Session, srv: Server, payload: dict) -> list[str]:
     if isinstance(payload.get("system"), dict):
         srv.system_info = {k: v for k, v in payload["system"].items() if k in
                            ("uptime", "load", "os", "arch", "hostname", "xray_running", "hy2_running", "online")}
+    if isinstance(payload.get("geo"), dict):
+        raw = payload["geo"]
+        cur = dict(srv.geo_status) if isinstance(srv.geo_status, dict) else {}
+        for key in ("google_region", "meta_region"):
+            if key in raw:
+                val = str(raw.get(key) or "").strip().upper()
+                cur[key] = val if (len(val) == 2 and val.isalpha()) else ""
+        checked = str(raw.get("checked_at") or "").strip()[:40]
+        if checked:
+            if checked != cur.get("checked_at"):
+                cur["check_requested"] = False
+            cur["checked_at"] = checked
+        srv.geo_status = cur
     # if this server is disabled or over its own quota, kick every active user on THIS server only
     if srv_blocked:
         for email in users_traffic:

@@ -58,6 +58,8 @@ class Server(Base):
     xray_version: Mapped[str] = mapped_column(String(32), default="")
     hy2_version: Mapped[str] = mapped_column(String(32), default="")
     system_info: Mapped[dict] = mapped_column(JSON, default=dict)
+    geo_status: Mapped[dict] = mapped_column(JSON, default=dict)   # agent-reported Google/Meta CN geo probe
+    geo_override: Mapped[dict] = mapped_column(JSON, default=dict)  # optional manual google_cn / meta_cn overrides
     total_up: Mapped[int] = mapped_column(BigInteger, default=0)
     total_down: Mapped[int] = mapped_column(BigInteger, default=0)
     quota_bytes: Mapped[int] = mapped_column(BigInteger, default=0)  # 0 = unlimited

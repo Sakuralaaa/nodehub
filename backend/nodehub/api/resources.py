@@ -85,6 +85,16 @@ def patch_server(sid: int, body: ServerPatch, request: Request, db: Session = De
     data = body.model_dump(exclude_unset=True)
     if "quota_gb" in data:
         s.quota_bytes = int((data.pop("quota_gb") or 0) * GB)
+    if "google_cn" in data or "meta_cn" in data:
+        ov = dict(s.geo_override) if isinstance(s.geo_override, dict) else {}
+        for key in ("google_cn", "meta_cn"):
+            if key in data:
+                val = data.pop(key)
+                if val is None:
+                    ov.pop(key, None)
+                else:
+                    ov[key] = bool(val)
+        s.geo_override = ov
     for k, v in data.items():
         setattr(s, k, v)
     if s.reset_strategy == "weekly":
@@ -129,6 +139,20 @@ def rotate_secret(sid: int, request: Request, db: Session = Depends(get_db), _=D
     audit(db, request, "server.rotate_secret", f"server:{sid}")
     db.commit()
     return {"agent_secret": secret, "install": _install_cmd(request, db, s, secret)}
+
+
+@router.post("/servers/{sid}/check-geo", tags=["servers"],
+             summary="Request the server's agent to run a Google/Meta CN geo-probe on its next heartbeat")
+def check_server_geo(sid: int, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
+    s = _get(db, Server, sid)
+    if s.kind != "agent":
+        raise HTTPException(400, "static servers have no agent; set google_cn / meta_cn manually")
+    cur = dict(s.geo_status) if isinstance(s.geo_status, dict) else {}
+    cur["check_requested"] = True
+    s.geo_status = cur
+    audit(db, request, "server.check_geo", f"server:{sid}", {"name": s.name})
+    db.commit()
+    return server_out(s, with_endpoints=True)
 
 
 @router.get("/servers/{sid}/agent-config", tags=["servers"],

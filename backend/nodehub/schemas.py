@@ -42,6 +42,8 @@ class ServerPatch(BaseModel):
     quota_gb: float | None = Field(None, ge=0)
     reset_strategy: Reset | None = None
     reset_day: int | None = Field(None, ge=1, le=31)
+    google_cn: bool | None = Field(None, description="Manual Google CN override: true=送中, false=正常, null=auto")
+    meta_cn: bool | None = Field(None, description="Manual Meta CN override: true=送中, false=正常, null=auto")
 
 
 class EndpointIn(BaseModel):

@@ -7,6 +7,7 @@ from collections import OrderedDict
 
 import yaml
 
+from .core import server_geo
 from .links import render_link
 from .quota import server_limited
 from .regions import flag, region_name
@@ -38,6 +39,7 @@ def endpoint_spec(ep, user=None) -> dict:  # noqa: ANN001
     name = f"{flag(srv.region)} {srv.name} · {endpoint_label(ep)}".strip()
     if srv.kind == "static" and ep.name:
         name = ep.name
+    geo = server_geo(srv)
     spec: dict = {
         "name": name,
         "type": ep.protocol,
@@ -46,6 +48,8 @@ def endpoint_spec(ep, user=None) -> dict:  # noqa: ANN001
         "_region": srv.region or "",
         "_endpoint_id": ep.id,
         "_dialer_proxy_endpoint_id": getattr(ep, "dialer_proxy_endpoint_id", None),
+        "_google_cn": geo["google_cn"],
+        "_meta_cn": geo["meta_cn"],
     }
     if ep.managed and user is not None:
         uid, pwd = user.uuid, user.password
@@ -223,6 +227,7 @@ def spec_to_clash(s: dict) -> dict:
 G_SELECT = "🚀 节点选择"
 G_AUTO = "♻️ 自动选择"
 G_GOOGLE = "🔍 Google"
+G_META = "🌐 Meta"
 G_AI = "🤖 AI 服务"
 
 CLASH_RULES = [
@@ -235,12 +240,29 @@ CLASH_RULES = [
     f"GEOSITE,google-gemini,{G_GOOGLE}",
     f"GEOSITE,youtube,{G_GOOGLE}",
     f"GEOSITE,google,{G_GOOGLE}",
+    f"GEOSITE,facebook,{G_META}",
+    f"GEOSITE,instagram,{G_META}",
+    f"GEOSITE,whatsapp,{G_META}",
+    f"DOMAIN-SUFFIX,threads.net,{G_META}",
+    f"DOMAIN-SUFFIX,threads.com,{G_META}",
+    f"DOMAIN-SUFFIX,meta.com,{G_META}",
+    f"DOMAIN-SUFFIX,meta.ai,{G_META}",
     "GEOSITE,microsoft@cn,DIRECT",
     "GEOSITE,apple@cn,DIRECT",
     "GEOSITE,cn,DIRECT",
     "GEOIP,CN,DIRECT",
     f"MATCH,{G_SELECT}",
 ]
+
+
+def _geo_group_members(visible_specs: list[dict], names: list[str], flag_key: str) -> list[str]:
+    """Exclude nodes flagged as CN-routed (送中) for a service; if any were excluded,
+    place clean nodes ahead of G_SELECT so the group never defaults to a flagged node."""
+    any_cn = any(s.get(flag_key) for s in visible_specs)
+    if not any_cn:
+        return [G_SELECT, *names]
+    clean = [s["name"] for s in visible_specs if not s.get(flag_key)]
+    return [*(clean or names), G_SELECT]
 
 
 def region_groups(specs: list[dict]) -> "OrderedDict[str, list[str]]":
@@ -261,9 +283,12 @@ def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
         return {"name": name, "type": "url-test", "proxies": members, "url": TEST_URL,
                 "interval": 300, "tolerance": 50, "lazy": True}
 
+    google_members = _geo_group_members(visible_specs, names, "_google_cn")
+    meta_members = _geo_group_members(visible_specs, names, "_meta_cn")
     groups: list[dict] = [
         {"name": G_SELECT, "type": "select", "proxies": [G_AUTO, *names, "DIRECT"]},
-        {"name": G_GOOGLE, "type": "select", "proxies": [G_SELECT, *names]},
+        {"name": G_GOOGLE, "type": "select", "proxies": google_members},
+        {"name": G_META, "type": "select", "proxies": meta_members},
         {"name": G_AI, "type": "select", "proxies": [G_SELECT, *names]},
         url_test(G_AUTO, names),
     ]
@@ -369,6 +394,8 @@ def render_singbox(specs: list[dict]) -> str:
     outs = [spec_to_singbox(s) for s in specs]
     visible_specs = [s for s in specs if not s.get("_relay_only")]
     names = [s["name"] for s in visible_specs]
+    google_members = _geo_group_members(visible_specs, names, "_google_cn")
+    meta_members = _geo_group_members(visible_specs, names, "_meta_cn")
     rs = lambda tag, kind: {"type": "remote", "tag": tag, "format": "binary",  # noqa: E731
                             "url": f"{RULESET_BASE}/{kind}/{tag.split('-', 1)[1]}.srs",
                             "download_detour": G_SELECT}
@@ -391,7 +418,8 @@ def render_singbox(specs: list[dict]) -> str:
         "outbounds": [
             {"type": "selector", "tag": G_SELECT, "outbounds": [G_AUTO, *names, "direct"],
              "default": G_AUTO},
-            {"type": "selector", "tag": G_GOOGLE, "outbounds": [G_SELECT, *names]},
+            {"type": "selector", "tag": G_GOOGLE, "outbounds": google_members},
+            {"type": "selector", "tag": G_META, "outbounds": meta_members},
             {"type": "selector", "tag": G_AI, "outbounds": [G_SELECT, *names]},
             {"type": "urltest", "tag": G_AUTO, "outbounds": names or ["direct"], "url": TEST_URL,
              "interval": "5m", "tolerance": 50},
@@ -406,11 +434,15 @@ def render_singbox(specs: list[dict]) -> str:
                 {"rule_set": ["geosite-category-ads-all"], "action": "reject"},
                 {"rule_set": ["geosite-openai", "geosite-anthropic"], "outbound": G_AI},
                 {"rule_set": ["geosite-google-gemini", "geosite-youtube", "geosite-google"], "outbound": G_GOOGLE},
+                {"rule_set": ["geosite-facebook", "geosite-instagram", "geosite-whatsapp", "geosite-meta"],
+                 "outbound": G_META},
                 {"rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct"},
             ],
             "rule_set": [rs("geosite-category-ads-all", "geosite"), rs("geosite-openai", "geosite"),
                          rs("geosite-anthropic", "geosite"), rs("geosite-google-gemini", "geosite"),
                          rs("geosite-youtube", "geosite"), rs("geosite-google", "geosite"),
+                         rs("geosite-facebook", "geosite"), rs("geosite-instagram", "geosite"),
+                         rs("geosite-whatsapp", "geosite"), rs("geosite-meta", "geosite"),
                          rs("geosite-cn", "geosite"), rs("geoip-cn", "geoip")],
             "final": G_SELECT,
             "auto_detect_interface": True,

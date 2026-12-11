@@ -133,9 +133,15 @@ async def agent_report(request: Request, srv: Server = Depends(agent_server), db
     if not isinstance(payload, dict):
         raise HTTPException(422, "payload must be an object")
     kick = ingest_report(db, srv, payload)
+    st = srv.geo_status if isinstance(srv.geo_status, dict) else {}
+    check_geo = bool(st.get("check_requested"))
+    if check_geo:
+        cur = dict(st)
+        cur["check_requested"] = False
+        srv.geo_status = cur
     db.commit()
     cfg = build_agent_config(db, srv)
-    return {"ok": True, "kick": kick, "revision": cfg["revision"]}
+    return {"ok": True, "kick": kick, "revision": cfg["revision"], "check_geo": check_geo}
 
 
 @router.post("/api/agent/v1/discover", tags=["agent"],

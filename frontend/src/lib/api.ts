@@ -91,10 +91,21 @@ export interface ServerSystem {
   hy2_running?: boolean
 }
 
+export interface ServerGeo {
+  google_region: string
+  google_cn: boolean
+  google_override: boolean | null
+  meta_region: string
+  meta_cn: boolean
+  meta_override: boolean | null
+  checked_at: string | null
+  check_requested: boolean
+}
+
 export interface Server {
   id: number; name: string; kind: 'agent' | 'static'; address: string; region: string; flag: string; region_name: string
   provider: string; note: string; enabled: boolean; online: boolean; last_seen: string | null; agent_version: string
-  xray_version: string; hy2_version: string; system: ServerSystem; total_up: number; total_down: number
+  xray_version: string; hy2_version: string; system: ServerSystem; geo?: ServerGeo; total_up: number; total_down: number
   quota_bytes: number; used_up: number; used_down: number; used_bytes: number; limited: boolean
   reset_strategy: string; reset_day: number; next_reset: string | null; last_reset_at: string | null
   endpoints: Endpoint[]; agent_secret_hint: string; agent_secret?: string; install?: string

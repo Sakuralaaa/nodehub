@@ -1,4 +1,4 @@
-import { Copy, Cpu, Download, FileInput, KeyRound, Link2, MoreHorizontal, Pencil, Plus, RefreshCcw, RotateCcw, Server as ServerIcon, Terminal, Trash2 } from 'lucide-react'
+import { Copy, Cpu, Download, FileInput, Globe, KeyRound, Link2, MoreHorizontal, Pencil, Plus, RefreshCcw, RotateCcw, Server as ServerIcon, Terminal, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Flag, ProtoBadge, transportLabel } from '@/components/shared'
@@ -37,8 +37,10 @@ function ServerDialog({ open, onOpenChange, server, onDone }: { open: boolean; o
       quota_gb: server.quota_bytes ? +(server.quota_bytes / GB).toFixed(2) : 0,
       reset_strategy: server.reset_strategy || 'none',
       reset_day: server.reset_strategy === 'weekly' ? Math.min(Math.max(server.reset_day || 1, 1), 7) : (server.reset_day || 1),
+      google_cn: server.geo?.google_override ?? null,
+      meta_cn: server.geo?.meta_override ?? null,
     }
-    : { name: '', kind: 'agent', address: '', region: '', provider: '', note: '', quota_gb: 0, reset_strategy: 'monthly', reset_day: 1 }
+    : { name: '', kind: 'agent', address: '', region: '', provider: '', note: '', quota_gb: 0, reset_strategy: 'monthly', reset_day: 1, google_cn: null, meta_cn: null }
   const v = { ...base, ...f }
   const set = (k: string, val: any) => setF((p) => ({ ...p, [k]: val }))
   const onStrategyChange = (strategy: string) => {
@@ -153,6 +155,30 @@ nodehub-agent check -c /etc/nodehub-agent/config.json`}</CodeBlock>
           </>
         )}
         <Field label={t('备注', 'Note')} className="col-span-2"><Input value={v.note} onChange={(e) => set('note', e.target.value)} /></Field>
+        {server && (
+          <>
+            <Field label={t('Google 送中过滤', 'Google CN filter')} hint={server.geo?.google_region ? `${t('自动检测', 'Detected')}: ${server.geo.google_region}` : t('自动检测跟随 Agent 上报', 'Auto follows agent probe')}>
+              <Select
+                value={v.google_cn === null || v.google_cn === undefined ? 'auto' : String(v.google_cn)}
+                onChange={(e) => set('google_cn', e.target.value === 'auto' ? null : e.target.value === 'true')}
+              >
+                <option value="auto">{t('自动检测（默认）', 'Auto (default)')}</option>
+                <option value="true">{t('标记送中（从 Google 分组剔除）', 'Mark CN (exclude from Google)')}</option>
+                <option value="false">{t('强制正常（保留在 Google 分组）', 'Force OK (keep in Google)')}</option>
+              </Select>
+            </Field>
+            <Field label={t('Meta 送中过滤', 'Meta CN filter')} hint={server.geo?.meta_region ? `${t('自动检测', 'Detected')}: ${server.geo.meta_region}` : t('自动检测跟随 Agent 上报', 'Auto follows agent probe')}>
+              <Select
+                value={v.meta_cn === null || v.meta_cn === undefined ? 'auto' : String(v.meta_cn)}
+                onChange={(e) => set('meta_cn', e.target.value === 'auto' ? null : e.target.value === 'true')}
+              >
+                <option value="auto">{t('自动检测（默认）', 'Auto (default)')}</option>
+                <option value="true">{t('标记送中（从 Meta 分组剔除）', 'Mark CN (exclude from Meta)')}</option>
+                <option value="false">{t('强制正常（保留在 Meta 分组）', 'Force OK (keep in Meta)')}</option>
+              </Select>
+            </Field>
+          </>
+        )}
       </div>
     </Dialog>
   )
@@ -509,6 +535,16 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp, onCloneEp 
     }
   }
 
+  const triggerGeoCheck = async () => {
+    try {
+      await post(`servers/${s.id}/check-geo`)
+      toast.success(t('已下发 Google / Meta 送中检测，下次心跳将更新', 'Geo probe queued for next agent heartbeat'))
+      onReload()
+    } catch (e: any) {
+      toast.error(e?.message || t('下发检测失败', 'Failed to queue geo probe'))
+    }
+  }
+
   const toggleServer = async () => {
     try {
       await patch(`servers/${s.id}`, { enabled: !s.enabled })
@@ -542,6 +578,16 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp, onCloneEp 
               <Badge tone={s.online ? 'ok' : 'bad'}><StatusDot on={s.online} />{s.online ? t('在线', 'Online') : t('离线', 'Offline')}</Badge>
             ) : <Badge tone="info">{t('静态导入', 'Static')}</Badge>}
             {s.limited && <Badge tone="bad" dot>{t('超额熔断', 'Over quota')}</Badge>}
+            {s.geo?.google_cn && (
+              <Tip content={t('Google 识别为中国，已自动从 Google 分组剔除', 'Detected as CN by Google; auto-excluded from Google group')}>
+                <span><Badge tone="bad" dot>{t('Google 送中', 'Google CN')}</Badge></span>
+              </Tip>
+            )}
+            {s.geo?.meta_cn && (
+              <Tip content={t('Meta 识别为中国，已自动从 Meta 分组剔除', 'Detected as CN by Meta; auto-excluded from Meta group')}>
+                <span><Badge tone="bad" dot>{t('Meta 送中', 'Meta CN')}</Badge></span>
+              </Tip>
+            )}
             {!s.enabled && <Badge>{t('已停用', 'Disabled')}</Badge>}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-subtle">
@@ -568,6 +614,7 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp, onCloneEp 
               <MenuItem icon={<Pencil />} onSelect={onEdit}>{t('编辑', 'Edit')}</MenuItem>
               {s.kind === 'agent' && (
                 <>
+                  <MenuItem icon={<Globe />} onSelect={triggerGeoCheck}>{t('检测送中 (Google / Meta)', 'Check Google / Meta geo')}</MenuItem>
                   <MenuItem icon={<Terminal />} onSelect={loadPreview}>{t('预览 Agent 配置', 'Preview agent config')}</MenuItem>
                   <MenuItem icon={<RotateCcw />} onSelect={() => setConfirm('reset')}>{t('重置本周期流量', 'Reset cycle traffic')}</MenuItem>
                   <MenuItem icon={<KeyRound />} onSelect={() => setConfirm('rotate')}>{t('重置密钥 / 安装命令', 'Rotate secret / install cmd')}</MenuItem>
@@ -606,6 +653,13 @@ function ServerCard({ s, groups, onEdit, onReload, onAddEp, onEditEp, onCloneEp 
           {sys.os && <span>{sys.os} · {sys.arch}</span>}
           <span>xray.service <span className={!s.online ? 'text-subtle' : sys.xray_running ? 'text-ok' : 'text-bad'}>●</span></span>
           <span>hysteria-server <span className={!s.online ? 'text-subtle' : sys.hy2_running ? 'text-ok' : 'text-bad'}>●</span></span>
+          {(s.geo?.google_region || s.geo?.meta_region || s.geo?.google_override !== null || s.geo?.meta_override !== null || s.geo?.check_requested) && (
+            <span className="flex items-center gap-2 border-l border-line pl-3">
+              <span>Google <span className={cn('font-mono font-medium', s.geo?.google_cn ? 'text-bad' : 'text-ok')}>{s.geo?.google_region || (s.geo?.google_cn ? 'CN' : '—')}</span></span>
+              <span>Meta <span className={cn('font-mono font-medium', s.geo?.meta_cn ? 'text-bad' : 'text-ok')}>{s.geo?.meta_region || (s.geo?.meta_cn ? 'CN' : '—')}</span></span>
+              {s.geo?.check_requested && <span className="text-[11px] text-accent">({t('等待复测', 'probing…')})</span>}
+            </span>
+          )}
           {!s.online && <span className="text-[11px] text-subtle">({t('上次心跳缓存', 'last heartbeat')})</span>}
         </div>
       )}

@@ -84,6 +84,8 @@ TOOLS: list[Tool] = [
          "/api/v1/servers/{server_id}/rotate-secret", {"server_id": SID}),
     Tool("reset_server_traffic", "Zero a server's current-cycle traffic usage (restores it if over quota).", "POST",
          "/api/v1/servers/{server_id}/reset-traffic", {"server_id": SID}),
+    Tool("check_server_geo", "Ask a server's agent to run a Google/Meta CN (送中) geo-probe on its next heartbeat.",
+         "POST", "/api/v1/servers/{server_id}/check-geo", {"server_id": SID}),
     Tool("preview_agent_config", "Show the exact client lists the agent on a server will apply.", "GET",
          "/api/v1/servers/{server_id}/agent-config", {"server_id": SID}, read_only=True),
     # endpoints

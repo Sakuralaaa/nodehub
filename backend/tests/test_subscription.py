@@ -71,7 +71,7 @@ def test_clash_output_and_headers(admin):
         for m in g["proxies"]:
             assert m in valid, (g["name"], m)
     assert any(g["type"] == "url-test" for g in doc["proxy-groups"])
-    assert group_names == {"🚀 节点选择", "🔍 Google", "🤖 AI 服务", "♻️ 自动选择"}
+    assert group_names == {"🚀 节点选择", "🔍 Google", "🌐 Meta", "🤖 AI 服务", "♻️ 自动选择"}
     assert "GEOSITE,cn,DIRECT" in doc["rules"] and "MATCH,🚀 节点选择" in doc["rules"]
     # every rule target must be a group or builtin
     for rule in doc["rules"]:
@@ -333,3 +333,73 @@ def test_proxy_chaining_shared_entry_and_db_migration(admin, tmp_path):
     assert entry_p["name"] in groups["♻️ 自动选择"] and landing_p["name"] in groups["♻️ 自动选择"]
     assert entry_p["name"] in groups["🔍 Google"] and landing_p["name"] in groups["🤖 AI 服务"]
     assert entry_p["name"] in groups["🤖 AI 服务"]  # all nodes available in AI group (incl. HK)
+
+
+def test_google_and_meta_cn_geo_filtering(admin):
+    jp = admin.post("/api/v1/servers", json={"name": "Tokyo", "address": "jp.example.com", "region": "JP"}).json()
+    us = admin.post("/api/v1/servers", json={"name": "LA", "address": "us.example.com", "region": "US"}).json()
+    ep_jp = admin.post("/api/v1/endpoints", json={
+        "server_id": jp["id"], "name": "VLESS", "protocol": "vless", "transport": "ws", "security": "tls",
+        "port": 443, "path": "/vl", "xray_tag": "vl"
+    }).json()
+    ep_us = admin.post("/api/v1/endpoints", json={
+        "server_id": us["id"], "name": "VLESS", "protocol": "vless", "transport": "ws", "security": "tls",
+        "port": 443, "path": "/vl", "xray_tag": "vl", "dialer_proxy_endpoint_id": ep_jp["id"]
+    }).json()
+    g = admin.post("/api/v1/groups", json={"name": "geo-test", "endpoint_ids": [ep_jp["id"], ep_us["id"]]}).json()
+    u = admin.post("/api/v1/users", json={"username": "geo_user", "group_ids": [g["id"]]}).json()
+
+    # 1) Agents report: Tokyo -> Google CN, Meta JP; LA (chained via Tokyo) -> Google US, Meta CN
+    r1 = admin.post("/api/agent/v1/report", headers={
+        "Authorization": f"Bearer {jp['agent_secret']}", "X-Node-Id": str(jp["id"])
+    }, json={"geo": {"google_region": "CN", "meta_region": "JP", "checked_at": "2026-12-11T16:00:00Z"}})
+    assert r1.status_code == 200 and r1.json()["check_geo"] is False
+    r2 = admin.post("/api/agent/v1/report", headers={
+        "Authorization": f"Bearer {us['agent_secret']}", "X-Node-Id": str(us["id"])
+    }, json={"geo": {"google_region": "US", "meta_region": "CN", "checked_at": "2026-12-11T16:00:00Z"}})
+    assert r2.status_code == 200
+
+    # Verify Clash filtering (chained LA uses LA's exit geo, NOT Tokyo's!)
+    clash = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
+    grps = {gr["name"]: gr["proxies"] for gr in clash["proxy-groups"]}
+    jp_name = next(p["name"] for p in clash["proxies"] if "Tokyo" in p["name"])
+    us_name = next(p["name"] for p in clash["proxies"] if "LA" in p["name"])
+    # Google excludes Tokyo (Google CN) and defaults to LA first
+    assert jp_name not in grps["🔍 Google"] and grps["🔍 Google"][0] == us_name
+    # Meta excludes LA (Meta CN) and defaults to Tokyo first
+    assert us_name not in grps["🌐 Meta"] and grps["🌐 Meta"][0] == jp_name
+    # Both remain in 节点选择 and AI 服务
+    assert jp_name in grps["🚀 节点选择"] and us_name in grps["🚀 节点选择"]
+    assert jp_name in grps["🤖 AI 服务"] and us_name in grps["🤖 AI 服务"]
+
+    # Verify sing-box matches Clash filtering
+    sb = json.loads(admin.get(f"/sub/{u['token']}?target=singbox").text)
+    sb_map = {o["tag"]: o for o in sb["outbounds"]}
+    assert jp_name not in sb_map["🔍 Google"]["outbounds"] and sb_map["🔍 Google"]["outbounds"][0] == us_name
+    assert us_name not in sb_map["🌐 Meta"]["outbounds"] and sb_map["🌐 Meta"]["outbounds"][0] == jp_name
+
+    # 2) Manual override: force Tokyo Google OK -> both appear in Google and G_SELECT is first again
+    patched = admin.patch(f"/api/v1/servers/{jp['id']}", json={"google_cn": False}).json()
+    assert patched["geo"]["google_cn"] is False and patched["geo"]["google_override"] is False
+    clash2 = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
+    grps2 = {gr["name"]: gr["proxies"] for gr in clash2["proxy-groups"]}
+    assert jp_name in grps2["🔍 Google"] and grps2["🔍 Google"][0] == "🚀 节点选择"
+
+    # 3) Fallback when ALL servers are Google CN -> group stays non-empty
+    admin.patch(f"/api/v1/servers/{jp['id']}", json={"google_cn": None})  # back to auto CN
+    admin.patch(f"/api/v1/servers/{us['id']}", json={"google_cn": True})
+    clash3 = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
+    grps3 = {gr["name"]: gr["proxies"] for gr in clash3["proxy-groups"]}
+    assert jp_name in grps3["🔍 Google"] and us_name in grps3["🔍 Google"]
+
+    # 4) On-demand check-geo endpoint sets check_geo=True on next heartbeat once and clears it
+    chk = admin.post(f"/api/v1/servers/{jp['id']}/check-geo")
+    assert chk.status_code == 200 and chk.json()["geo"]["check_requested"] is True
+    r3 = admin.post("/api/agent/v1/report", headers={
+        "Authorization": f"Bearer {jp['agent_secret']}", "X-Node-Id": str(jp["id"])
+    }, json={})
+    assert r3.status_code == 200 and r3.json()["check_geo"] is True
+    r4 = admin.post("/api/agent/v1/report", headers={
+        "Authorization": f"Bearer {jp['agent_secret']}", "X-Node-Id": str(jp["id"])
+    }, json={})
+    assert r4.status_code == 200 and r4.json()["check_geo"] is False

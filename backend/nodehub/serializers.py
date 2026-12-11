@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .models import Endpoint, Group, Server, Setting, User, utcnow
-from .services.core import server_online
+from .services.core import server_geo, server_online
 from .services.quota import next_reset, server_limited, user_status
 from .services.regions import flag, region_name
 from .services.subscription import endpoint_label
@@ -37,6 +37,7 @@ def server_out(s: Server, *, with_endpoints: bool = False) -> dict:
         "provider": s.provider, "note": s.note, "enabled": s.enabled, "sort_order": s.sort_order,
         "online": server_online(s, now), "last_seen": iso(s.last_seen), "agent_version": s.agent_version,
         "xray_version": s.xray_version, "hy2_version": s.hy2_version, "system": s.system_info or {},
+        "geo": server_geo(s),
         "total_up": s.total_up, "total_down": s.total_down,
         "quota_bytes": s.quota_bytes, "used_up": s.used_up, "used_down": s.used_down, "used_bytes": s.used_bytes,
         "limited": server_limited(s), "reset_strategy": s.reset_strategy, "reset_day": s.reset_day,
