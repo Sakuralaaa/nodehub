@@ -403,3 +403,39 @@ def test_google_and_meta_cn_geo_filtering(admin):
         "Authorization": f"Bearer {jp['agent_secret']}", "X-Node-Id": str(jp["id"])
     }, json={})
     assert r4.status_code == 200 and r4.json()["check_geo"] is False
+
+
+def test_clash_config_live_editing_and_defaults(admin):
+    _s, _hk, g_all, _ = _setup(admin)
+    u = admin.post("/api/v1/users", json={"username": "rules-u", "group_ids": [g_all["id"]]}).json()
+
+    # 1) Default template has fast DNS/routing settings
+    cfg = admin.get("/api/v1/clash-config").json()
+    assert cfg["custom_rules"] is False and cfg["custom_base"] is False
+    doc0 = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
+    assert doc0["ipv6"] is False and doc0["find-process-mode"] == "off"
+    assert doc0["dns"]["ipv6"] is False and doc0["dns"]["respect-rules"] is True
+    assert doc0["rules"].index("GEOSITE,geolocation-!cn,🚀 节点选择") < doc0["rules"].index("GEOIP,CN,DIRECT")
+    assert any("#🚀 节点选择" in s for s in doc0["dns"]["nameserver-policy"]["geosite:geolocation-!cn"])
+
+    # 2) Validation rejects unknown targets and reserved base keys
+    assert admin.put("/api/v1/clash-config", json={"rules_text": "DOMAIN,a.com,NO_SUCH_GROUP"}).status_code == 422
+    assert admin.put("/api/v1/clash-config", json={"base_yaml": "proxies: []\n"}).status_code == 422
+
+    # 3) Custom rules and base YAML take effect immediately in subscriptions & preview
+    custom_rules = "# custom\nDOMAIN-SUFFIX,arxiv.org,DIRECT\nGEOSITE,cn,DIRECT\nMATCH,🚀 节点选择"
+    custom_base = "mixed-port: 7891\nmode: rule\nipv6: true\n"
+    prev = admin.post("/api/v1/clash-config/preview", json={"rules_text": custom_rules, "base_yaml": custom_base})
+    assert prev.status_code == 200 and prev.json()["rule_count"] == 3
+    saved = admin.put("/api/v1/clash-config", json={"rules_text": custom_rules, "base_yaml": custom_base}).json()
+    assert saved["custom_rules"] is True and saved["custom_base"] is True
+
+    doc1 = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
+    assert doc1["mixed-port"] == 7891 and doc1["ipv6"] is True
+    assert doc1["rules"] == ["DOMAIN-SUFFIX,arxiv.org,DIRECT", "GEOSITE,cn,DIRECT", "MATCH,🚀 节点选择"]
+
+    # 4) Empty string resets back to built-in defaults
+    reset = admin.put("/api/v1/clash-config", json={"rules_text": "", "base_yaml": ""}).json()
+    assert reset["custom_rules"] is False and reset["custom_base"] is False
+    doc2 = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
+    assert doc2["mixed-port"] == 7890 and "GEOSITE,geolocation-!cn,🚀 节点选择" in doc2["rules"]

@@ -1,5 +1,5 @@
 import * as DialogP from '@radix-ui/react-dialog'
-import { BookOpen, Boxes, ChevronsUpDown, KeyRound, Languages, LayoutDashboard, LogOut, Menu as MenuIcon, Monitor, Moon, ScrollText, Server, Settings, Sun, Users, X } from 'lucide-react'
+import { BookOpen, Boxes, ChevronsUpDown, KeyRound, Languages, LayoutDashboard, ListFilter, LogOut, Menu as MenuIcon, Monitor, Moon, ScrollText, Server, Settings, Sun, Users, X } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
@@ -63,6 +63,7 @@ export default function Layout({ children, actor }: { children: ReactNode; actor
     { to: '/nodes', icon: Server, label: t('节点', 'Nodes') },
     { to: '/groups', icon: Boxes, label: t('分组', 'Groups') },
     { to: '/users', icon: Users, label: t('用户', 'Users') },
+    { to: '/rules', icon: ListFilter, label: t('分流规则', 'Rules') },
   ]
   const items2 = [
     { to: '/tokens', icon: KeyRound, label: t('API 与 MCP', 'API & MCP') },

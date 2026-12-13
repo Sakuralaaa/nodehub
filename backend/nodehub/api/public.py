@@ -62,7 +62,13 @@ def subscription(token: str, request: Request, target: str | None = None, db: Se
         specs = [{"name": f"⚠️ {specs_note}", "type": "ss", "server": "127.0.0.1", "port": 1,
                   "cipher": "aes-128-gcm", "password": "disabled", "_region": ""}]
     if target in ("clash", "mihomo", "meta", "stash"):
-        body, mt, ext = render_clash(specs, title=title), "text/yaml; charset=utf-8", "yaml"
+        body = render_clash(
+            specs,
+            title=title,
+            custom_rules=get_setting(db, "clash_rules"),
+            custom_base=get_setting(db, "clash_base_yaml"),
+        )
+        mt, ext = "text/yaml; charset=utf-8", "yaml"
     elif target in ("singbox", "sing-box"):
         body, mt, ext = render_singbox(specs), "application/json; charset=utf-8", "json"
     else:

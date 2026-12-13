@@ -160,6 +160,10 @@ TOOLS: list[Tool] = [
          {"token_id": TID}, destructive=True),
     Tool("audit_log", "Recent audit log entries (admin scope).", "GET", "/api/v1/audit",
          query={"limit": {"type": "integer", "default": 50}, "action": {"type": "string"}}, read_only=True),
+    Tool("get_clash_config", "Get current Clash routing rules and base/DNS YAML template.", "GET",
+         "/api/v1/clash-config", read_only=True),
+    Tool("update_clash_config", "Update Clash routing rules and/or base/DNS YAML (takes effect immediately for all subscriptions; pass empty string to reset to defaults).",
+         "PUT", "/api/v1/clash-config", body=S.ClashConfigIn),
 ]
 TOOL_MAP = {t.name: t for t in TOOLS}
 

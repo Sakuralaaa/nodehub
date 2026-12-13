@@ -10,12 +10,14 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import Admin, ApiToken, AuditLog, Endpoint, Group, Server, Setting, TrafficSample, User, utcnow
-from ..schemas import LoginIn, SettingsIn, TokenIn
+from ..schemas import ClashConfigIn, LoginIn, SettingsIn, TokenIn
 from ..security import (CSRF_COOKIE, SESSION_COOKIE, Principal, client_ip, create_session, generate_api_token,
-                        login_limiter, require_admin, require_read, resolve_principal, verify_password)
+                        login_limiter, require_admin, require_read, require_write, resolve_principal, verify_password)
 from ..serializers import get_setting, iso
 from ..services.core import audit, server_online
 from ..services.quota import server_limited, user_status
+from ..services.subscription import (CLASH_TARGETS, default_clash_base_yaml, default_clash_rules_text, endpoint_spec,
+                                     parse_clash_base_yaml, parse_clash_rules, render_clash)
 
 router = APIRouter(prefix="/api/v1")
 
@@ -267,3 +269,97 @@ def put_settings(body: SettingsIn, request: Request, db: Session = Depends(get_d
     audit(db, request, "settings.update", "", body.model_dump(exclude_unset=True))
     db.commit()
     return {k: get_setting(db, k) for k in SETTING_KEYS}
+
+
+# ============================================================ clash rules & template
+def _clash_config_out(db: Session) -> dict:
+    raw_rules = get_setting(db, "clash_rules")
+    raw_base = get_setting(db, "clash_base_yaml")
+    def_rules = default_clash_rules_text()
+    def_base = default_clash_base_yaml()
+    return {
+        "rules_text": raw_rules or def_rules,
+        "base_yaml": raw_base or def_base,
+        "custom_rules": bool(raw_rules),
+        "custom_base": bool(raw_base),
+        "default_rules_text": def_rules,
+        "default_base_yaml": def_base,
+        "available_targets": list(CLASH_TARGETS),
+    }
+
+
+@router.get("/clash-config", tags=["settings"], summary="Get Clash rules and base/DNS YAML template")
+def get_clash_config(db: Session = Depends(get_db), _=Depends(require_read)):
+    return _clash_config_out(db)
+
+
+@router.put("/clash-config", tags=["settings"], summary="Update Clash rules and/or base/DNS YAML (takes effect immediately)")
+def put_clash_config(body: ClashConfigIn, request: Request, db: Session = Depends(get_db), _=Depends(require_write)):
+    data = body.model_dump(exclude_unset=True)
+    changed: dict[str, object] = {}
+    if "rules_text" in data:
+        raw = (data["rules_text"] or "").strip()
+        if raw:
+            try:
+                parsed = parse_clash_rules(raw)
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from e
+            changed["rules_count"] = len(parsed)
+        else:
+            changed["rules_reset"] = True
+        s = db.get(Setting, "clash_rules") or Setting(key="clash_rules")
+        s.value = raw
+        db.merge(s)
+    if "base_yaml" in data:
+        raw = (data["base_yaml"] or "").strip()
+        if raw:
+            try:
+                parse_clash_base_yaml(raw)
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from e
+            changed["custom_base"] = True
+        else:
+            changed["base_reset"] = True
+        s = db.get(Setting, "clash_base_yaml") or Setting(key="clash_base_yaml")
+        s.value = raw
+        db.merge(s)
+    audit(db, request, "settings.clash_config", "", changed)
+    db.commit()
+    return _clash_config_out(db)
+
+
+@router.post("/clash-config/preview", tags=["settings"], summary="Validate draft Clash rules/base YAML and render a sample profile")
+def preview_clash_config(body: ClashConfigIn, db: Session = Depends(get_db), _=Depends(require_read)):
+    raw_rules = body.rules_text if body.rules_text is not None else get_setting(db, "clash_rules")
+    raw_base = body.base_yaml if body.base_yaml is not None else get_setting(db, "clash_base_yaml")
+    parsed_rules: list[str] | None = None
+    parsed_base: dict | None = None
+    if raw_rules and raw_rules.strip():
+        try:
+            parsed_rules = parse_clash_rules(raw_rules)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+    if raw_base and raw_base.strip():
+        try:
+            parsed_base = parse_clash_base_yaml(raw_base)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+    eps = list(db.scalars(select(Endpoint).where(Endpoint.enabled.is_(True)).limit(6)))
+    specs = []
+    for ep in eps:
+        if ep.server and ep.server.enabled:
+            sp = endpoint_spec(ep)
+            if "uuid" in sp:
+                sp["uuid"] = "00000000-0000-0000-0000-000000000000"
+            if "password" in sp:
+                sp["password"] = "********"
+            if "obfs_password" in sp and sp["obfs_password"]:
+                sp["obfs_password"] = "********"
+            specs.append(sp)
+    if not specs:
+        specs = [{"name": "🇺🇸 Sample · VLESS Reality", "type": "vless", "server": "example.com", "port": 443,
+                  "uuid": "00000000-0000-0000-0000-000000000000", "network": "tcp", "security": "reality",
+                  "sni": "www.microsoft.com", "pbk": "sample-key", "fp": "chrome", "_region": "US"}]
+    title = get_setting(db, "site_title", "NodeHub")
+    rendered = render_clash(specs, title=title, custom_rules=parsed_rules, custom_base=parsed_base)
+    return {"yaml": rendered, "rule_count": len(parsed_rules) if parsed_rules is not None else len(default_clash_rules_text().splitlines())}

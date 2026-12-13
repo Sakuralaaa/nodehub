@@ -178,3 +178,14 @@ class SettingsIn(BaseModel):
     sub_update_hours: int | None = Field(None, ge=1, le=168)
     support_url: str | None = None
     announcement: str | None = None
+
+
+class ClashConfigIn(BaseModel):
+    rules_text: str | None = Field(
+        None, max_length=200_000,
+        description="Clash rules, one per line (# comments allowed; empty string resets to built-in defaults)",
+    )
+    base_yaml: str | None = Field(
+        None, max_length=200_000,
+        description="Clash base & DNS YAML excluding proxies/proxy-groups/rules (empty string resets to defaults)",
+    )

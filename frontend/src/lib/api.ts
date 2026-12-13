@@ -209,3 +209,18 @@ export interface AgentConfigPreview {
   xray?: { inbounds?: { tag: string; protocol: string; clients?: Record<string, string>[] }[] }
   hysteria2?: { users?: Record<string, string> }
 }
+
+export interface ClashConfig {
+  rules_text: string
+  base_yaml: string
+  custom_rules: boolean
+  custom_base: boolean
+  default_rules_text: string
+  default_base_yaml: string
+  available_targets: string[]
+}
+
+export interface ClashPreview {
+  yaml: string
+  rule_count: number
+}

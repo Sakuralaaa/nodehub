@@ -14,6 +14,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard'))
 const Nodes = lazy(() => import('./pages/Nodes'))
 const Groups = lazy(() => import('./pages/Groups'))
 const Users = lazy(() => import('./pages/Users'))
+const Rules = lazy(() => import('./pages/Rules'))
 const Tokens = lazy(() => import('./pages/Tokens'))
 const Audit = lazy(() => import('./pages/Audit'))
 const SettingsPage = lazy(() => import('./pages/Settings'))
@@ -82,6 +83,7 @@ createRoot(document.getElementById('root')!).render(
                   <Route path="/nodes" element={<Nodes />} />
                   <Route path="/groups" element={<Groups />} />
                   <Route path="/users" element={<Users />} />
+                  <Route path="/rules" element={<Rules />} />
                   <Route path="/tokens" element={<Tokens />} />
                   <Route path="/audit" element={<Audit />} />
                   <Route path="/settings" element={<SettingsPage />} />

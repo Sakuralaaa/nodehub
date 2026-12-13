@@ -230,6 +230,9 @@ G_GOOGLE = "🔍 Google"
 G_META = "🌐 Meta"
 G_AI = "🤖 AI 服务"
 
+CLASH_TARGETS = [G_SELECT, G_GOOGLE, G_META, G_AI, G_AUTO, "DIRECT", "REJECT"]
+CLASH_RESERVED_BASE_KEYS = {"proxies", "proxy-groups", "rules"}
+
 CLASH_RULES = [
     "GEOSITE,private,DIRECT",
     "GEOIP,private,DIRECT,no-resolve",
@@ -250,9 +253,113 @@ CLASH_RULES = [
     "GEOSITE,microsoft@cn,DIRECT",
     "GEOSITE,apple@cn,DIRECT",
     "GEOSITE,cn,DIRECT",
+    f"GEOSITE,geolocation-!cn,{G_SELECT}",
     "GEOIP,CN,DIRECT",
     f"MATCH,{G_SELECT}",
 ]
+
+
+def _default_clash_base() -> dict:
+    return {
+        "mixed-port": 7890,
+        "allow-lan": False,
+        "mode": "rule",
+        "log-level": "info",
+        "ipv6": False,
+        "unified-delay": True,
+        "tcp-concurrent": True,
+        "find-process-mode": "off",
+        "external-controller": "127.0.0.1:9090",
+        "profile": {"store-selected": True, "store-fake-ip": True},
+        "geodata-mode": True,
+        "geox-url": {
+            "geoip": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
+            "geosite": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
+            "mmdb": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
+        },
+        "sniffer": {
+            "enable": True,
+            "sniff": {
+                "HTTP": {"ports": [80, "8080-8880"], "override-destination": True},
+                "TLS": {"ports": [443, 8443]},
+                "QUIC": {"ports": [443, 8443]},
+            },
+        },
+        "dns": {
+            "enable": True,
+            "ipv6": False,
+            "enhanced-mode": "fake-ip",
+            "fake-ip-range": "198.18.0.1/16",
+            "fake-ip-filter": [
+                "*.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com",
+                "time.*.com", "+.stun.*.*", "+.ntp.org",
+            ],
+            "respect-rules": True,
+            "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+            "nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+            "proxy-server-nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+            "direct-nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+            "nameserver-policy": {
+                "geosite:cn,private": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+                "geosite:geolocation-!cn": [
+                    f"https://1.1.1.1/dns-query#{G_SELECT}",
+                    f"https://8.8.8.8/dns-query#{G_SELECT}",
+                ],
+            },
+        },
+    }
+
+
+def default_clash_rules_text() -> str:
+    return "\n".join(CLASH_RULES)
+
+
+def default_clash_base_yaml() -> str:
+    return yaml.safe_dump(_default_clash_base(), allow_unicode=True, sort_keys=False, width=4096)
+
+
+def parse_clash_rules(text: str, *, valid_targets: set[str] | None = None) -> list[str]:
+    """Parse newline-separated Clash rules (comments & blank lines ignored; optional leading '- ' stripped)."""
+    rules: list[str] = []
+    targets = valid_targets if valid_targets is not None else set(CLASH_TARGETS)
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("- "):
+            line = line[2:].strip()
+        if len(line) >= 2 and line[0] == line[-1] and line[0] in ("'", '"'):
+            line = line[1:-1].strip()
+        parts = [p.strip() for p in line.split(",")]
+        kind = parts[0].upper()
+        if kind == "MATCH":
+            if len(parts) != 2 or not parts[1]:
+                raise ValueError(f"Line {lineno}: MATCH rule must be 'MATCH,<target>'")
+            target = parts[1]
+        else:
+            if len(parts) < 3 or not parts[1]:
+                raise ValueError(f"Line {lineno}: invalid rule format '{line}' (expected TYPE,VALUE,TARGET)")
+            target = parts[-2] if parts[-1].lower() in ("no-resolve", "src") and len(parts) >= 4 else parts[-1]
+        if targets and target not in targets:
+            raise ValueError(f"Line {lineno}: unknown target '{target}' (allowed: {', '.join(CLASH_TARGETS)})")
+        rules.append(line)
+    if not rules:
+        raise ValueError("rules cannot be empty (leave blank to reset to defaults)")
+    return rules
+
+
+def parse_clash_base_yaml(text: str) -> dict:
+    """Parse and validate custom Clash base/DNS YAML (excluding proxies/proxy-groups/rules)."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ValueError(f"Invalid YAML: {e}") from e
+    if not isinstance(data, dict):
+        raise ValueError("Clash base config must be a YAML mapping (key: value)")
+    bad = sorted(CLASH_RESERVED_BASE_KEYS & set(data.keys()))
+    if bad:
+        raise ValueError(f"Reserved keys not allowed in base YAML (managed automatically): {', '.join(bad)}")
+    return data
 
 
 def _geo_group_members(visible_specs: list[dict], names: list[str], flag_key: str) -> list[str]:
@@ -274,7 +381,9 @@ def region_groups(specs: list[dict]) -> "OrderedDict[str, list[str]]":
     return groups
 
 
-def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
+def render_clash(specs: list[dict], *, title: str = "NodeHub",
+                 custom_rules: str | list[str] | None = None,
+                 custom_base: str | dict | None = None) -> str:
     proxies = [spec_to_clash(s) for s in specs]
     visible_specs = [s for s in specs if not s.get("_relay_only")]
     names = [s["name"] for s in visible_specs] or ["DIRECT"]
@@ -293,37 +402,28 @@ def render_clash(specs: list[dict], *, title: str = "NodeHub") -> str:
         url_test(G_AUTO, names),
     ]
 
-    doc = OrderedDict()
-    doc["mixed-port"] = 7890
-    doc["allow-lan"] = False
-    doc["mode"] = "rule"
-    doc["log-level"] = "info"
-    doc["ipv6"] = True
-    doc["unified-delay"] = True
-    doc["tcp-concurrent"] = True
-    doc["find-process-mode"] = "strict"
-    doc["external-controller"] = "127.0.0.1:9090"
-    doc["profile"] = {"store-selected": True, "store-fake-ip": True}
-    doc["geodata-mode"] = True
-    doc["geox-url"] = {
-        "geoip": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat",
-        "geosite": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat",
-        "mmdb": "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb",
-    }
-    doc["sniffer"] = {"enable": True, "sniff": {"HTTP": {"ports": [80, "8080-8880"], "override-destination": True},
-                                                "TLS": {"ports": [443, 8443]}, "QUIC": {"ports": [443, 8443]}}}
-    doc["dns"] = {
-        "enable": True, "ipv6": True, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
-        "fake-ip-filter": ["*.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com",
-                           "+.stun.*.*", "+.ntp.org"],
-        "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-        "nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
-        "proxy-server-nameserver": ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"],
-        "nameserver-policy": {"geosite:geolocation-!cn": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"]},
-    }
+    base = _default_clash_base()
+    if isinstance(custom_base, dict):
+        base = {k: v for k, v in custom_base.items() if k not in CLASH_RESERVED_BASE_KEYS}
+    elif isinstance(custom_base, str) and custom_base.strip():
+        try:
+            base = parse_clash_base_yaml(custom_base)
+        except ValueError:
+            base = _default_clash_base()
+
+    rules = list(CLASH_RULES)
+    if isinstance(custom_rules, list):
+        rules = custom_rules
+    elif isinstance(custom_rules, str) and custom_rules.strip():
+        try:
+            rules = parse_clash_rules(custom_rules, valid_targets=set())
+        except ValueError:
+            rules = list(CLASH_RULES)
+
+    doc = OrderedDict(base)
     doc["proxies"] = proxies
     doc["proxy-groups"] = groups
-    doc["rules"] = CLASH_RULES
+    doc["rules"] = rules
 
     yaml.add_representer(OrderedDict, lambda d, data: d.represent_mapping("tag:yaml.org,2002:map", data.items()),
                          Dumper=yaml.SafeDumper)
