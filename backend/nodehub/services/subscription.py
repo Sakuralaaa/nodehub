@@ -197,8 +197,12 @@ def spec_to_clash(s: dict) -> dict:
         if sec in ("tls", "reality"):
             if s.get("sni"):
                 p["sni" if t == "trojan" else "servername"] = s["sni"]
-            if s.get("alpn"):
-                p["alpn"] = s["alpn"]
+            alpn = s.get("alpn")
+            if alpn:
+                p["alpn"] = alpn
+            elif sec == "tls" and net in ("ws", "httpupgrade"):
+                # Chrome uTLS advertises h2 by default; pin WS/HTTPUpgrade to http/1.1 to avoid h2 negotiation stalls
+                p["alpn"] = ["http/1.1"]
             p["client-fingerprint"] = s.get("fp") or "chrome"
             p["skip-cert-verify"] = bool(s.get("insecure"))
         if t == "vless" and s.get("flow"):
@@ -234,9 +238,9 @@ CLASH_TARGETS = [G_SELECT, G_GOOGLE, G_META, G_AI, G_AUTO, "DIRECT", "REJECT"]
 CLASH_RESERVED_BASE_KEYS = {"proxies", "proxy-groups", "rules"}
 
 CLASH_RULES = [
+    "AND,((NETWORK,udp),(DST-PORT,443)),REJECT",
     "GEOSITE,private,DIRECT",
     "GEOIP,private,DIRECT,no-resolve",
-    "GEOSITE,category-ads-all,REJECT",
     f"GEOSITE,openai,{G_AI}",
     f"GEOSITE,anthropic,{G_AI}",
     f"DOMAIN-SUFFIX,perplexity.ai,{G_AI}",
@@ -265,7 +269,7 @@ def _default_clash_base() -> dict:
         "allow-lan": False,
         "mode": "rule",
         "log-level": "info",
-        "ipv6": False,
+        "ipv6": True,
         "unified-delay": True,
         "tcp-concurrent": True,
         "find-process-mode": "off",
@@ -294,13 +298,12 @@ def _default_clash_base() -> dict:
                 "*.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com",
                 "time.*.com", "+.stun.*.*", "+.ntp.org",
             ],
-            "respect-rules": True,
             "default-nameserver": ["223.5.5.5", "119.29.29.29"],
-            "nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
-            "proxy-server-nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
-            "direct-nameserver": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+            "nameserver": ["223.5.5.5", "119.29.29.29"],
+            "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
+            "direct-nameserver": ["223.5.5.5", "119.29.29.29"],
             "nameserver-policy": {
-                "geosite:cn,private": ["https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"],
+                "geosite:cn,private": ["223.5.5.5", "119.29.29.29"],
                 "geosite:geolocation-!cn": [
                     f"https://1.1.1.1/dns-query#{G_SELECT}",
                     f"https://8.8.8.8/dns-query#{G_SELECT}",

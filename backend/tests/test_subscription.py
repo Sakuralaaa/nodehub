@@ -413,10 +413,14 @@ def test_clash_config_live_editing_and_defaults(admin):
     cfg = admin.get("/api/v1/clash-config").json()
     assert cfg["custom_rules"] is False and cfg["custom_base"] is False
     doc0 = yaml.safe_load(admin.get(f"/sub/{u['token']}?target=clash").text)
-    assert doc0["ipv6"] is False and doc0["find-process-mode"] == "off"
-    assert doc0["dns"]["ipv6"] is False and doc0["dns"]["respect-rules"] is True
+    assert doc0["ipv6"] is True and doc0["find-process-mode"] == "off"
+    assert doc0["dns"]["ipv6"] is False and doc0["dns"]["nameserver"] == ["223.5.5.5", "119.29.29.29"]
+    assert doc0["rules"][0] == "AND,((NETWORK,udp),(DST-PORT,443)),REJECT"
     assert doc0["rules"].index("GEOSITE,geolocation-!cn,🚀 节点选择") < doc0["rules"].index("GEOIP,CN,DIRECT")
     assert any("#🚀 节点选择" in s for s in doc0["dns"]["nameserver-policy"]["geosite:geolocation-!cn"])
+    # WS+TLS endpoints automatically default alpn to http/1.1
+    ws_proxy = next(p for p in doc0["proxies"] if p.get("network") == "ws")
+    assert ws_proxy["alpn"] == ["http/1.1"]
 
     # 2) Validation rejects unknown targets and reserved base keys
     assert admin.put("/api/v1/clash-config", json={"rules_text": "DOMAIN,a.com,NO_SUCH_GROUP"}).status_code == 422
